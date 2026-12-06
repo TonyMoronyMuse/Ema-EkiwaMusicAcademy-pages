@@ -7,7 +7,7 @@
 import { initializeApp, getApps, getApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
-  createUserWithEmailAndPassword, updatePassword, sendPasswordResetEmail,
+  createUserWithEmailAndPassword, deleteUser, updatePassword, sendPasswordResetEmail,
   EmailAuthProvider, reauthenticateWithCredential
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
@@ -329,6 +329,8 @@ function viewSetup() {
         <input type="text" name="username" class="form-control" value="director" required></div>
       <div class="mb-3"><label class="form-label">Contraseña (mín. 6)</label>
         <input type="password" name="password" class="form-control" minlength="6" required></div>
+      <div class="mb-3"><label class="form-label">Repetir contraseña</label>
+        <input type="password" name="confirm_password" class="form-control" minlength="6" required></div>
       <button class="btn btn-primary w-100" type="submit">Crear director</button>
     </form>
     <p class="mt-3 mb-0"><a href="#/login">Volver al inicio de sesión</a></p>
@@ -380,10 +382,15 @@ async function doSetup(e) {
   const email = String(f.get('email') || '').trim();
   const username = String(f.get('username') || '').trim();
   const password = String(f.get('password') || '');
+  const confirm = String(f.get('confirm_password') || '');
+  if (password.length < 6) { flash('La contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
+  if (password !== confirm) { flash('Las contraseñas no coinciden. Escríbelas igual en los dos campos.', 'danger'); return false; }
   try {
     const cred = await createUserWithEmailAndPassword(auth, email, password);
     const existing = (await get(ref(db, 'ema/users'))).val();
-    if (existing && Object.keys(existing).length > 0) {
+    const hasDirector = existing && Object.values(existing).some((u) => u && u.role === 'director');
+    if (hasDirector) {
+      await deleteUser(cred.user);
       await signOut(auth);
       flash('Ya existe un director en esta base. Pide al director que cree tu cuenta.', 'danger');
       go('#/login');
@@ -459,6 +466,7 @@ function viewTeachers() {
       <div class="col-md-3"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
       <div class="col-md-2"><input name="username" class="form-control" placeholder="Usuario" required></div>
       <div class="col-md-2"><input name="password" type="password" class="form-control" placeholder="Contraseña" minlength="6" required></div>
+      <div class="col-md-2"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
       <div class="col-md-2"><input name="specialty" class="form-control" placeholder="Especialidad"></div>
       <div class="col-md-2"><input name="phone" class="form-control" placeholder="Teléfono"></div>
       <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
@@ -516,6 +524,7 @@ function viewStudents() {
       <div class="col-md-4"><select name="student_id" class="form-select" required><option value="">Alumno</option>${sOpts}</select></div>
       <div class="col-md-3"><input name="username" class="form-control" placeholder="Usuario" required></div>
       <div class="col-md-3"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
+      <div class="col-md-3"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
       <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear acceso</button></div>
     </form></div>
   <h5 class="mt-4">Pagos del mes</h5>
@@ -604,6 +613,7 @@ function viewUsers() {
     <form class="row g-2" onsubmit="return EMA.createAdminUser(event)">
       <div class="col-md-4"><input name="username" class="form-control" placeholder="Usuario" required></div>
       <div class="col-md-4"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
+      <div class="col-md-4"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
       <div class="col-md-2"><select name="role" class="form-select"><option value="admin">Administrador</option><option value="director">Director</option></select></div>
       <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
       <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
@@ -696,6 +706,9 @@ async function createUserWithProfile({ username, password, role, email, teacherI
 async function doCreateTeacher(e) {
   e.preventDefault();
   const f = new FormData(e.target);
+  const pw = String(f.get('password') || ''), pw2 = String(f.get('confirm_password') || '');
+  if (pw.length < 6) { flash('La contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
+  if (pw !== pw2) { flash('Las contraseñas no coinciden. Escríbelas igual en los dos campos.', 'danger'); return false; }
   try {
     const { id: uid } = await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: 'teacher', email: f.get('email') });
     await appendRecord('teachers', {
@@ -709,6 +722,9 @@ async function doCreateTeacher(e) {
 async function doCreateAdminUser(e) {
   e.preventDefault();
   const f = new FormData(e.target);
+  const pw = String(f.get('password') || ''), pw2 = String(f.get('confirm_password') || '');
+  if (pw.length < 6) { flash('La contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
+  if (pw !== pw2) { flash('Las contraseñas no coinciden. Escríbelas igual en los dos campos.', 'danger'); return false; }
   try {
     await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: f.get('role') || 'admin', email: f.get('email') });
     flash(`Usuario ${ROLE_LABELS[f.get('role')] || f.get('role')} "${f.get('username')}" creado.`, 'success');
@@ -719,6 +735,9 @@ async function doCreateStudentAccess(e) {
   e.preventDefault();
   const f = new FormData(e.target);
   const studentId = f.get('student_id');
+  const pw = String(f.get('password') || ''), pw2 = String(f.get('confirm_password') || '');
+  if (pw.length < 6) { flash('La contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
+  if (pw !== pw2) { flash('Las contraseñas no coinciden. Escríbelas igual en los dos campos.', 'danger'); return false; }
   try {
     const student = getById('students', studentId);
     if (!student) throw new Error('Alumno no encontrado.');
