@@ -63,7 +63,6 @@ let profile = null;         // registro en /ema/users (o null si no tiene perfil
 let data = {};              // colecciones RTDB en memoria (escucha en vivo)
 let dataLoaded = false;
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
-let diagResult = null;
 
 // ---------------- Utilidades ----------------
 const $ = (s) => document.querySelector(s);
@@ -226,7 +225,7 @@ function isDirector() { return profile && (profile.role === 'director' || profil
 const ROUTES = {
   '': 'directorOrMine', login: 'login', forgot: 'forgot', setup: 'setup', account: 'account',
   director: 'director', teachers: 'teachers', students: 'students', schedules: 'schedules',
-  trials: 'trials', requests: 'requests', users: 'users', diagnostics: 'diagnostics',
+  trials: 'trials', requests: 'requests', users: 'users',
   teacher: 'teacher', student: 'student'
 };
 function currentRoute() { return (location.hash || '#/').replace(/^#\/?/, '').split('?')[0] || ''; }
@@ -239,7 +238,6 @@ function render() {
   renderNav();
   const route = currentRoute();
   const view = ROUTES[route] ?? 'notFound';
-  $('#diagLink').style.display = (configured && isDirector()) ? 'block' : 'none';
   if (!configured) { $('#app').innerHTML = viewLogin(true); return; }
   if (!fbUser) {
     if (['login', 'forgot', 'setup'].includes(view)) { $('#app').innerHTML = VIEWS[view](); return; }
@@ -263,7 +261,7 @@ function render() {
     if (profile.role === 'teacher') { $('#app').innerHTML = viewTeacher(); return; }
     $('#app').innerHTML = viewStudent(); return;
   }
-  if (['director', 'teachers', 'students', 'schedules', 'trials', 'requests', 'users', 'diagnostics'].includes(view) && !isDirector()) {
+  if (['director', 'teachers', 'students', 'schedules', 'trials', 'requests', 'users'].includes(view) && !isDirector()) {
     $('#app').innerHTML = `<div class="alert alert-danger">No tienes permisos para esta sección.</div>`;
     return;
   }
@@ -596,7 +594,7 @@ function viewUsers() {
   const users = [...allRecords('users')].sort((a, b) => ({ director: 0, admin: 1, teacher: 2, student: 3 }[a.role] ?? 9) - ({ director: 0, admin: 1, teacher: 2, student: 3 }[b.role] ?? 9) || String(a.username).localeCompare(String(b.username)));
   const rows = users.map((u) => {
     const badge = u.role === 'director' ? 'bg-danger' : u.role === 'admin' ? 'bg-warning' : 'bg-secondary';
-    const del = (u.role === 'admin' || u.role === 'director') && String(u.id) !== String(profile.id)
+    const del = (u.role === 'admin' || u.role === 'director' || u.role === 'teacher') && String(u.id) !== String(profile.id)
       ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteAdminUser(${u.id})">Eliminar</button>` : '<span class="text-muted">-</span>';
     return `<tr><td>${esc(u.username)}</td><td><span class="badge ${badge}">${esc(ROLE_LABELS[u.role] || u.role)}</span></td><td>${strToBool(u.is_active) ? 'Sí' : 'No'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td><td>${del}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin usuarios</td></tr>';
@@ -611,23 +609,8 @@ function viewUsers() {
       <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
     </form></div>
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Usuario</th><th>Rol</th><th>Activo</th><th>Creado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-  <p class="text-muted small">Al eliminar un administrador se borra su registro en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication).</p>`;
+  <p class="text-muted small">Al eliminar un usuario se borra su registro en la base (y su ficha de maestro, si la tiene); su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication).</p>`;
 }
-function viewDiagnostics() {
-  const counts = COLLECTIONS.map((c) => `${c}=${allRecords(c).length}`).join(', ');
-  const result = diagResult ? `<div class="alert alert-${diagResult.ok ? 'success' : 'danger'}">${esc(diagResult.text)}</div>` : '';
-  return `<h2 class="mb-3">Diagnóstico de la base de datos</h2>
-  <p class="text-muted">Comprueba la conexión con Firebase Realtime Database (lectura y escritura).</p>
-  <div class="card p-3 mb-3">
-    <p class="mb-1"><strong>Database URL:</strong> ${esc(db ? (FIREBASE_CONFIG.databaseURL || '(sin databaseURL en la config)') : 'Sin configurar')}</p>
-    <p class="mb-1"><strong>Proyecto:</strong> ${esc(FIREBASE_CONFIG.projectId || 'Sin configurar')}</p>
-    <p class="mb-0 text-muted small">Las reglas de RTDB están en <code>firebase-rules.json</code>; súbelas en la consola (Realtime Database &gt; Reglas).</p>
-  </div>
-  <button class="btn btn-primary mb-3" onclick="EMA.runDiagnostics()">Ejecutar diagnóstico</button>
-  ${result}
-  <div class="alert alert-info">Lectura: ${esc(counts)}</div>`;
-}
-
 // ---------------- Vistas: maestro y alumno ----------------
 function viewTeacher() {
   const teacher = teacherByUser(profile.id);
@@ -842,6 +825,10 @@ async function doDeleteAdminUser(userId) {
     const user = getById('users', userId);
     if (!user) return;
     if (String(user.id) === String(profile.id)) { flash('No puedes eliminar tu propio usuario.', 'danger'); return; }
+    const teacher = allRecords('teachers').find((t) => String(t.user_id) === String(userId));
+    if (teacher) await deleteRecord('teachers', teacher.id);
+    const student = allRecords('students').find((s) => String(s.user_id) === String(userId));
+    if (student) await deleteRecord('students', student.id);
     await deleteRecord('users', userId);
     flash(`Usuario "${user.username}" eliminado. Recuerda borrar su cuenta en la consola de Firebase (Authentication).`, 'info');
   } catch (err) { flash(fbErrorMessage(err), 'danger'); }
@@ -881,20 +868,6 @@ async function doRejectRequest(reqId) {
     flash('Solicitud rechazada.', 'info');
   } catch (err) { flash(fbErrorMessage(err), 'danger'); }
 }
-async function doRunDiagnostics() {
-  try {
-    const counts = COLLECTIONS.map((c) => `${c}=${allRecords(c).length}`).join(', ');
-    const testId = await appendRecord('trialClasses', {
-      teacher_id: '', prospect_name: 'PRUEBA DE DIAGNOSTICO', phone: '', date: new Date().toISOString().slice(0, 10),
-      start_time: '00:00', end_time: '', notes: 'Registro de prueba; se elimina automáticamente.',
-      status: 'test', created_at: nowIso(), confirmed_at: '', confirmed_by: ''
-    });
-    await deleteRecord('trialClasses', testId);
-    diagResult = { ok: true, text: `Lectura OK: ${counts}. Escritura OK (registro de prueba ${testId} creado y eliminado).` };
-  } catch (err) { diagResult = { ok: false, text: `Diagnóstico falló: ${fbErrorMessage(err)}` }; }
-  render();
-}
-
 // ---------------- Acciones de maestro y alumno ----------------
 async function doCreateTrial(e) {
   e.preventDefault();
@@ -932,7 +905,7 @@ async function doUnassign(teacherId, studentId) {
 const VIEWS = {
   login: () => viewLogin(false), forgot: viewForgot, setup: viewSetup, account: viewAccount,
   director: viewDirector, teachers: viewTeachers, students: viewStudents, schedules: viewSchedules,
-  trials: viewTrials, requests: viewRequests, users: viewUsers, diagnostics: viewDiagnostics,
+  trials: viewTrials, requests: viewRequests, users: viewUsers,
   teacher: viewTeacher, student: viewStudent
 };
 window.EMA = {
@@ -942,7 +915,7 @@ window.EMA = {
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
   confirmTrial: doConfirmTrial, deleteTrial: doDeleteTrial, approveRequest: doApproveRequest,
-  rejectRequest: doRejectRequest, runDiagnostics: doRunDiagnostics, createTrial: doCreateTrial,
+  rejectRequest: doRejectRequest, createTrial: doCreateTrial,
   declarePayment: doDeclarePayment, unassign: doUnassign
 };
 $('#navToggle').addEventListener('click', () => $('#mainNav').classList.toggle('show'));
