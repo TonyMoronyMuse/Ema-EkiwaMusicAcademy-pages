@@ -1,0 +1,958 @@
+// =====================================================================
+// EMA - Ekiwa Music Academy :: versión B estática (GitHub Pages + Firebase)
+// Reescritura del Flask original (app.py + sheets_db.py) como SPA estática.
+// Auth: Firebase Authentication (correo/contraseña).
+// Datos: Firebase Realtime Database, nodo raíz /ema.
+// =====================================================================
+import { initializeApp, getApps, getApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
+  createUserWithEmailAndPassword, updatePassword, sendPasswordResetEmail,
+  EmailAuthProvider, reauthenticateWithCredential
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  getDatabase, ref, onValue, get, set, update, remove
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
+
+// ---------------------------------------------------------------------
+// TODO — CONFIGURACIÓN DE FIREBASE (paso pendiente, no inventar valores):
+// 1. Crea el proyecto Firebase NUEVO e independiente "ema-ekiwa-music-academy"
+//    (Spark, RTDB en us-central1, Auth correo/contraseña habilitado).
+// 2. En la consola: Configuración del proyecto > Tus apps > app web, copia
+//    el objeto firebaseConfig y pégalo aquí en lugar de null.
+//    La apiKey es pública por diseño (va en la página); lo que protege la
+//    base son las reglas de RTDB (ver firebase-rules.json).
+// 3. Sube firebase-rules.json a la consola (Realtime Database > Reglas).
+// ---------------------------------------------------------------------
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyA5jGVCRmPu3pPzRjVhhloogAAPFfd4iXg",
+  authDomain: "ema-ekiwa-music-academy.firebaseapp.com",
+  databaseURL: "https://ema-ekiwa-music-academy-default-rtdb.firebaseio.com",
+  projectId: "ema-ekiwa-music-academy",
+  storageBucket: "ema-ekiwa-music-academy.firebasestorage.app",
+  messagingSenderId: "989560201681",
+  appId: "1:989560201681:web:00e272f9f6f82948ef00f0"
+};
+
+const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const ROLE_LABELS = { director: 'Director', admin: 'Administrador', teacher: 'Maestro', student: 'Alumno' };
+// Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments'];
+const SCHEMAS = {
+  users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
+  teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'created_at'],
+  students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
+  teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
+  schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
+  passwordRequests: ['id', 'user_id', 'username', 'status', 'created_at', 'resolved_at'],
+  trialClasses: ['id', 'teacher_id', 'prospect_name', 'phone', 'date', 'start_time', 'end_time', 'notes', 'status', 'created_at', 'confirmed_at', 'confirmed_by'],
+  payments: ['id', 'student_id', 'period', 'status', 'declared_at', 'paid_at', 'confirmed_by', 'notes']
+};
+// Dominio ficticio para cuentas que se crean solo con usuario (sin correo real).
+// El login acepta el usuario tal cual; por dentro se usa usuario@ema.local.
+// Si al crear la cuenta se anota un correo real, ese correo es el de Auth y
+// la recuperación de contraseña por correo sí funciona.
+const PLACEHOLDER_DOMAIN = 'ema.local';
+
+// ---------------- Estado ----------------
+let app = null, auth = null, db = null;
+let configured = false;
+let fbUser = null;          // usuario de Firebase Auth
+let profile = null;         // registro en /ema/users (o null si no tiene perfil)
+let data = {};              // colecciones RTDB en memoria (escucha en vivo)
+let dataLoaded = false;
+let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
+let diagResult = null;
+
+// ---------------- Utilidades ----------------
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const nowIso = () => new Date().toISOString();
+const currentPeriod = () => new Date().toISOString().slice(0, 7);
+const periodLabel = (p) => {
+  try { const [y, m] = String(p).split('-'); return `${MESES[parseInt(m, 10) - 1]} ${y}`; } catch { return String(p); }
+};
+const monthLabel = (dateStr) => {
+  try { const d = new Date(String(dateStr).slice(0, 10) + 'T00:00:00'); return `${MESES[d.getMonth()]} ${d.getFullYear()}`; } catch { return 'Sin fecha'; }
+};
+const strToBool = (v) => v === true || ['TRUE', '1', 'YES', 'SI', 'SÍ'].includes(String(v).trim().toUpperCase());
+const isPlaceholderEmail = (email) => String(email || '').toLowerCase().endsWith('@' + PLACEHOLDER_DOMAIN);
+function authEmailFor(username) {
+  const u = String(username || '').trim();
+  return u.includes('@') ? u : `${u.toLowerCase()}@${PLACEHOLDER_DOMAIN}`;
+}
+function flash(msg, cat = 'info') {
+  const box = $('#alerts');
+  if (!box) return;
+  box.innerHTML = `<div class="alert alert-${cat} alert-dismissible fade show" role="alert">${esc(msg)}
+    <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+}
+function go(hash) { location.hash = hash; }
+function fbErrorMessage(e) {
+  const map = {
+    'auth/invalid-credential': 'Usuario o contraseña incorrectos.',
+    'auth/user-not-found': 'Usuario o contraseña incorrectos.',
+    'auth/wrong-password': 'Usuario o contraseña incorrectos.',
+    'auth/email-already-in-use': 'Ese usuario ya existe.',
+    'auth/weak-password': 'La contraseña debe tener al menos 6 caracteres.',
+    'auth/invalid-email': 'Correo o usuario no válido.',
+    'auth/requires-recent-login': 'Por seguridad, vuelve a iniciar sesión y repite el cambio.',
+    'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+    'auth/network-request-failed': 'Sin conexión con Firebase. Revisa tu internet.'
+  };
+  return map[e?.code] || `${e?.code || 'Error'}: ${e?.message || e}`;
+}
+
+// ---------------- Capa de datos (espejo de sheets_db.py / firebase_db.py) ----------------
+function allRecords(name) {
+  const raw = data[name] || {};
+  const arr = Object.values(raw).filter((r) => r && typeof r === 'object');
+  return arr.map((r) => normalize(name, r));
+}
+function normalize(name, rec) {
+  const out = {};
+  for (const h of SCHEMAS[name]) out[h] = rec[h] === undefined || rec[h] === null ? '' : rec[h];
+  // Campos extra propios de la versión B (no estaban en Sheets).
+  if (name === 'users') { out.email = rec.email || ''; out.firebaseUid = rec.firebaseUid || ''; }
+  return out;
+}
+function getById(name, id, idCol = 'id') {
+  return allRecords(name).find((r) => String(r[idCol] ?? '').trim() === String(id).trim()) || null;
+}
+function nextId(name) {
+  let max = 0;
+  for (const r of allRecords(name)) { const n = parseInt(r.id, 10); if (!isNaN(n) && n > max) max = n; }
+  return max + 1;
+}
+const collRef = (name) => ref(db, `ema/${name}`);
+const keyFor = (name, rec) => (name === 'teacherStudent' ? `${rec.teacher_id}__${rec.student_id}` : String(rec.id));
+async function appendRecord(name, rec) {
+  const d = { ...rec };
+  if (SCHEMAS[name].includes('id') && !d.id) d.id = nextId(name);
+  await set(ref(db, `ema/${name}/${keyFor(name, d)}`), d);
+  return d.id ?? keyFor(name, d);
+}
+async function updateRecord(name, id, patch, idCol = 'id') {
+  const cur = getById(name, id, idCol);
+  if (!cur) return false;
+  const merged = { ...cur, ...patch, [idCol]: cur[idCol] };
+  await set(ref(db, `ema/${name}/${keyFor(name, merged)}`), merged);
+  return true;
+}
+async function deleteRecord(name, id, idCol = 'id') {
+  const cur = getById(name, id, idCol);
+  if (!cur) return false;
+  await remove(ref(db, `ema/${name}/${keyFor(name, cur)}`));
+  return true;
+}
+async function deleteTeacherStudent(teacherId, studentId) {
+  await remove(ref(db, `ema/teacherStudent/${teacherId}__${studentId}`));
+}
+
+// Helpers de dominio (iguales que en app.py)
+const teacherByUser = (uid) => allRecords('teachers').find((t) => String(t.user_id) === String(uid)) || null;
+const studentByUser = (uid) => allRecords('students').find((s) => String(s.user_id) === String(uid)) || null;
+const teacherStudents = (tid) => {
+  const ids = new Set(allRecords('teacherStudent').filter((r) => String(r.teacher_id) === String(tid)).map((r) => String(r.student_id)));
+  return allRecords('students').filter((s) => ids.has(String(s.id)));
+};
+const studentTeachers = (sid) => {
+  const ids = new Set(allRecords('teacherStudent').filter((r) => String(r.student_id) === String(sid)).map((r) => String(r.teacher_id)));
+  return allRecords('teachers').filter((t) => ids.has(String(t.id)));
+};
+const subjectName = (sched) => {
+  if (sched.student_id && String(sched.student_id).trim()) {
+    const st = getById('students', sched.student_id);
+    if (st) return st.full_name;
+  }
+  return sched.group_name || 'Grupo';
+};
+function groupTrialsByMonth(trials) {
+  const groups = {};
+  for (const t of trials) (groups[monthLabel(t.date || '')] ||= []).push(t);
+  const ordered = Object.entries(groups).map(([label, items]) => {
+    items.sort((a, b) => `${b.date || ''}${b.start_time || ''}`.localeCompare(`${a.date || ''}${a.start_time || ''}`));
+    return { label, items, newest: items.reduce((m, i) => ((i.date || '') > m ? (i.date || '') : m), '') };
+  });
+  ordered.sort((a, b) => String(b.newest).localeCompare(String(a.newest)));
+  return ordered.map(({ label, items }) => ({ label, items }));
+}
+const getPayment = (studentId, period) => allRecords('payments').find((p) => String(p.student_id) === String(studentId) && String(p.period) === String(period)) || null;
+
+// ---------------- Inicialización de Firebase ----------------
+function initFirebase() {
+  if (!FIREBASE_CONFIG) { configured = false; return; }
+  try {
+    app = getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
+    auth = getAuth(app);
+    db = getDatabase(app);
+    configured = true;
+  } catch (e) {
+    configured = false;
+    console.error('Firebase init:', e);
+    flash('No se pudo iniciar Firebase: ' + e.message, 'danger');
+  }
+}
+// App secundaria: crear cuentas sin cerrar la sesión del director.
+function creatorAuth() {
+  const name = 'ema-creator';
+  const cApp = getApps().find((a) => a.name === name) || initializeApp(FIREBASE_CONFIG, name);
+  return getAuth(cApp);
+}
+async function createAuthAccountAsDirector(email, password) {
+  const cAuth = creatorAuth();
+  const cred = await createUserWithEmailAndPassword(cAuth, email, password);
+  await signOut(cAuth);
+  return cred.user;
+}
+
+// ---------------- Sesión y escucha en vivo ----------------
+function startDataListener() {
+  if (!db || dataLoaded) return;
+  onValue(ref(db, 'ema'), (snap) => {
+    data = snap.val() || {};
+    dataLoaded = true;
+    if (fbUser) refreshProfile();
+    render();
+  }, (err) => { if (fbUser) flash('No se pudo leer la base: ' + err.message, 'danger'); });
+}
+function refreshProfile() {
+  profile = fbUser ? (allRecords('users').find((u) => u.firebaseUid === fbUser.uid) || null) : null;
+}
+function isDirector() { return profile && (profile.role === 'director' || profile.role === 'admin'); }
+
+// ---------------- Router ----------------
+const ROUTES = {
+  '': 'directorOrMine', login: 'login', forgot: 'forgot', setup: 'setup', account: 'account',
+  director: 'director', teachers: 'teachers', students: 'students', schedules: 'schedules',
+  trials: 'trials', requests: 'requests', users: 'users', diagnostics: 'diagnostics',
+  teacher: 'teacher', student: 'student'
+};
+function currentRoute() { return (location.hash || '#/').replace(/^#\/?/, '').split('?')[0] || ''; }
+function render() {
+  const banner = $('#configBanner');
+  if (!configured) {
+    banner.style.display = 'block';
+    banner.innerHTML = `<strong>Configuración de Firebase pendiente.</strong> Esta es la versión alterna B sin conectar todavía: pega el objeto <code>firebaseConfig</code> del proyecto nuevo en <code>app.js</code> (constante <code>FIREBASE_CONFIG</code>) y sube <code>firebase-rules.json</code> a la consola. Sin eso, el inicio de sesión está deshabilitado y no se lee ni se escribe ningún dato.`;
+  } else { banner.style.display = 'none'; }
+  renderNav();
+  const route = currentRoute();
+  const view = ROUTES[route] ?? 'notFound';
+  $('#diagLink').style.display = (configured && isDirector()) ? 'block' : 'none';
+  if (!configured) { $('#app').innerHTML = viewLogin(true); return; }
+  if (!fbUser) {
+    if (['login', 'forgot', 'setup'].includes(view)) { $('#app').innerHTML = VIEWS[view](); return; }
+    $('#app').innerHTML = viewLogin(false); return;
+  }
+  if (!dataLoaded) { $('#app').innerHTML = `<div class="card p-4 text-center"><p class="mb-0 text-muted">Cargando datos de Firebase…</p></div>`; return; }
+  if (!profile) {
+    $('#app').innerHTML = `<div class="card p-4"><h3>Cuenta sin perfil</h3>
+      <p class="text-muted">Tu cuenta de Firebase Auth existe, pero no tiene perfil en la base de EMA. Pide al director que cree tu perfil (maestro, alumno o administrador).</p>
+      <p class="text-muted small mb-3">Sesión: ${esc(fbUser.email || '')}</p>
+      <button class="btn btn-outline-primary" onclick="EMA.logout()">Cerrar sesión</button></div>`;
+    return;
+  }
+  if (!strToBool(profile.is_active)) {
+    $('#app').innerHTML = `<div class="card p-4"><h3>Cuenta inactiva</h3><p class="text-muted">Tu cuenta está desactivada. Contacta al director.</p>
+      <button class="btn btn-outline-primary" onclick="EMA.logout()">Cerrar sesión</button></div>`;
+    return;
+  }
+  if (view === 'directorOrMine') {
+    if (isDirector()) { $('#app').innerHTML = viewDirector(); return; }
+    if (profile.role === 'teacher') { $('#app').innerHTML = viewTeacher(); return; }
+    $('#app').innerHTML = viewStudent(); return;
+  }
+  if (['director', 'teachers', 'students', 'schedules', 'trials', 'requests', 'users', 'diagnostics'].includes(view) && !isDirector()) {
+    $('#app').innerHTML = `<div class="alert alert-danger">No tienes permisos para esta sección.</div>`;
+    return;
+  }
+  if (view === 'teacher' && profile.role !== 'teacher') { $('#app').innerHTML = `<div class="alert alert-danger">Esta sección es solo para maestros.</div>`; return; }
+  if (view === 'student' && profile.role !== 'student') { $('#app').innerHTML = `<div class="alert alert-danger">Esta sección es solo para alumnos.</div>`; return; }
+  if (view === 'notFound') { $('#app').innerHTML = `<div class="alert alert-warning">Sección no encontrada.</div>`; return; }
+  $('#app').innerHTML = VIEWS[view]();
+}
+function renderNav() {
+  const links = $('#navLinks'), user = $('#navUser');
+  if (!links) return;
+  const item = (href, label) => `<li class="nav-item"><a class="nav-link" href="${href}">${label}</a></li>`;
+  let html = '';
+  if (fbUser && profile) {
+    if (isDirector()) html = item('#/director', 'Dashboard') + item('#/teachers', 'Maestros') + item('#/students', 'Alumnos') + item('#/schedules', 'Horarios') + item('#/trials', 'Clases muestra') + item('#/requests', 'Solicitudes') + item('#/users', 'Usuarios');
+    else if (profile.role === 'teacher') html = item('#/teacher', 'Mi panel');
+    else if (profile.role === 'student') html = item('#/student', 'Mi panel');
+  }
+  links.innerHTML = html;
+  user.innerHTML = (fbUser && profile)
+    ? item('#/account', 'Mi cuenta') + `<li class="nav-item"><span class="nav-link text-light">${esc(ROLE_LABELS[profile.role] || profile.role)}</span></li><li class="nav-item"><a class="nav-link" href="#" onclick="EMA.logout();return false;">Salir</a></li>`
+    : '';
+}
+window.addEventListener('hashchange', render);
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#navLinks a, #navUser a')) $('#mainNav').classList.remove('show');
+});
+
+// ---------------- Vistas: acceso ----------------
+function viewLogin(configPending) {
+  return `<div class="row justify-content-center"><div class="col-md-4"><div class="card p-4">
+    <h3 class="text-center mb-3">Iniciar sesión</h3>
+    <form onsubmit="return EMA.login(event)">
+      <div class="mb-3"><label class="form-label">Usuario</label>
+        <input type="text" name="username" class="form-control" required autofocus ${configPending ? 'disabled' : ''}></div>
+      <div class="mb-3"><label class="form-label">Contraseña</label>
+        <input type="password" name="password" class="form-control" required ${configPending ? 'disabled' : ''}></div>
+      <button class="btn btn-primary w-100" type="submit" ${configPending ? 'disabled' : ''}>Entrar</button>
+    </form>
+    <p class="text-center mt-3 mb-0"><a href="#/forgot">¿Olvidaste tu contraseña?</a></p>
+    <p class="text-center mt-2 mb-0 small"><a href="#/setup">Primera vez: crear cuenta de director</a></p>
+    ${configPending ? '<p class="text-muted small mt-3 mb-0">El inicio de sesión se habilita al pegar la configuración de Firebase en app.js.</p>' : ''}
+  </div></div></div>`;
+}
+function viewForgot() {
+  return `<div class="row justify-content-center"><div class="col-md-5"><div class="card p-4">
+    <h3 class="mb-3">Recuperar contraseña</h3>
+    <p class="text-muted">Escribe tu usuario. Se enviará una solicitud al director para que autorice el restablecimiento.</p>
+    <form onsubmit="return EMA.forgot(event)">
+      <div class="mb-3"><label class="form-label">Usuario</label>
+        <input type="text" name="username" class="form-control" required autofocus></div>
+      <button class="btn btn-primary w-100" type="submit">Enviar solicitud</button>
+    </form>
+    <p class="mt-3 mb-0"><a href="#/login">Volver al inicio de sesión</a></p>
+  </div></div></div>`;
+}
+function viewSetup() {
+  return `<div class="row justify-content-center"><div class="col-md-5"><div class="card p-4">
+    <h3 class="mb-3">Crear cuenta de director</h3>
+    <p class="text-muted">Solo para la primera vez: crea la cuenta del director en el proyecto Firebase nuevo. Después de esto, <strong>deshabilita el registro (sign-up) en la consola de Firebase</strong> (Authentication &gt; Configuración) para que nadie más pueda crearse una cuenta; las cuentas nuevas las crea el director desde Usuarios / Maestros.</p>
+    <form onsubmit="return EMA.setup(event)">
+      <div class="mb-3"><label class="form-label">Correo del director (real, para recuperar contraseña)</label>
+        <input type="email" name="email" class="form-control" required autofocus></div>
+      <div class="mb-3"><label class="form-label">Usuario</label>
+        <input type="text" name="username" class="form-control" value="director" required></div>
+      <div class="mb-3"><label class="form-label">Contraseña (mín. 6)</label>
+        <input type="password" name="password" class="form-control" minlength="6" required></div>
+      <button class="btn btn-primary w-100" type="submit">Crear director</button>
+    </form>
+    <p class="mt-3 mb-0"><a href="#/login">Volver al inicio de sesión</a></p>
+  </div></div></div>`;
+}
+function viewAccount() {
+  return `<div class="row justify-content-center"><div class="col-md-5"><div class="card p-4">
+    <h3 class="mb-3">Cambiar contraseña</h3>
+    <p class="text-muted">Usuario: <strong>${esc(profile.username)}</strong></p>
+    <form onsubmit="return EMA.changePassword(event)">
+      <div class="mb-3"><label class="form-label">Contraseña actual</label>
+        <input type="password" name="current_password" class="form-control" required></div>
+      <div class="mb-3"><label class="form-label">Nueva contraseña</label>
+        <input type="password" name="new_password" class="form-control" minlength="6" required></div>
+      <div class="mb-3"><label class="form-label">Confirmar nueva contraseña</label>
+        <input type="password" name="confirm_password" class="form-control" minlength="6" required></div>
+      <button class="btn btn-primary w-100" type="submit">Guardar contraseña</button>
+    </form>
+  </div></div></div>`;
+}
+
+// ---------------- Acciones de acceso (globales) ----------------
+async function doLogin(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await signInWithEmailAndPassword(auth, authEmailFor(f.get('username')), f.get('password'));
+    flash(`Bienvenido, ${f.get('username')}.`, 'success');
+    go('#/');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doForgot(e) {
+  e.preventDefault();
+  const username = String(new FormData(e.target).get('username') || '').trim();
+  try {
+    const pending = allRecords('passwordRequests').some((r) => r.username === username && r.status === 'pending');
+    if (!pending) {
+      await appendRecord('passwordRequests', { user_id: '', username, status: 'pending', created_at: nowIso(), resolved_at: '' });
+    }
+    flash('Si el usuario existe, se envió una solicitud al director para restablecer la contraseña.', 'info');
+    go('#/login');
+  } catch (err) { flash('No se pudo enviar la solicitud: ' + fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doSetup(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const email = String(f.get('email') || '').trim();
+  const username = String(f.get('username') || '').trim();
+  const password = String(f.get('password') || '');
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    const existing = (await get(ref(db, 'ema/users'))).val();
+    if (existing && Object.keys(existing).length > 0) {
+      await signOut(auth);
+      flash('Ya existe un director en esta base. Pide al director que cree tu cuenta.', 'danger');
+      go('#/login');
+      return false;
+    }
+    await set(ref(db, 'ema/users/1'), {
+      id: 1, username, email, password_hash: '', role: 'director', is_active: true,
+      created_at: nowIso(), teacher_id: '', student_id: '', firebaseUid: cred.user.uid
+    });
+    flash('Cuenta de director creada. Ahora deshabilita el registro (sign-up) en la consola de Firebase.', 'success');
+    go('#/');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doChangePassword(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const current = String(f.get('current_password') || '');
+  const next = String(f.get('new_password') || '');
+  const confirm = String(f.get('confirm_password') || '');
+  if (next.length < 6) { flash('La nueva contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
+  if (next !== confirm) { flash('Las contraseñas nuevas no coinciden.', 'danger'); return false; }
+  try {
+    const cred = EmailAuthProvider.credential(fbUser.email, current);
+    await reauthenticateWithCredential(fbUser, cred);
+    await updatePassword(fbUser, next);
+    flash('Contraseña actualizada correctamente.', 'success');
+    go('#/');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doLogout() {
+  try { await signOut(auth); } catch { /* noop */ }
+  fbUser = null; profile = null; dataLoaded = false; data = {};
+  flash('Sesión cerrada.', 'info');
+  go('#/login');
+  render();
+}
+
+// ---------------- Vistas: director ----------------
+function statusBadge(status) {
+  if (status === 'paid' || status === 'confirmed' || status === 'approved') return '<span class="badge bg-success">' + ({ paid: 'Pagado', confirmed: 'Confirmada', approved: 'Aprobada' }[status]) + '</span>';
+  if (status === 'declared') return '<span class="badge bg-warning">Declarado</span>';
+  if (status === 'rejected') return '<span class="badge bg-secondary">Rechazada</span>';
+  return '<span class="badge bg-danger">' + ({ pending: 'Pendiente' }[status] || esc(status)) + '</span>';
+}
+function viewDirector() {
+  const teachers = allRecords('teachers'), students = allRecords('students'), schedules = allRecords('schedules');
+  const rows = schedules.slice(0, 20).map((s) => {
+    const t = getById('teachers', s.teacher_id);
+    return `<tr><td>${esc(s.day_of_week)}</td><td>${esc(s.start_time)} - ${esc(s.end_time)}</td><td>${esc(t ? t.full_name : '-')}</td><td>${esc(subjectName(s))}</td><td>${esc(s.room || '-')}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin horarios</td></tr>';
+  const card = (label, n, href) => `<div class="col-md-4"><div class="card p-3 text-center"><h5>${label}</h5><p class="display-6">${n}</p><a href="${href}" class="btn btn-sm btn-outline-primary">Gestionar</a></div></div>`;
+  return `<div class="hero-banner"><h1>EMA - Ekiwa Music Academy</h1><p class="text-muted mb-0">Panel del director</p></div>
+  <h2 class="mb-3">Panel del director</h2>
+  <div class="row g-3 mb-4">${card('Maestros', teachers.length, '#/teachers')}${card('Alumnos', students.length, '#/students')}${card('Horarios', schedules.length, '#/schedules')}</div>
+  <h4>Próximos horarios</h4>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Maestro</th><th>Alumno/Grupo</th><th>Sala</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function viewTeachers() {
+  const teachers = allRecords('teachers');
+  const rows = teachers.map((t) => {
+    const u = getById('users', t.user_id);
+    const nStudents = teacherStudents(t.id).length;
+    const trials = allRecords('trialClasses').filter((x) => String(x.teacher_id) === String(t.id));
+    const confirmed = trials.filter((x) => x.status === 'confirmed').length;
+    return `<tr><td>${esc(t.full_name)}</td><td>${esc(u ? u.username : '-')}</td><td>${esc(t.specialty || '-')}</td><td>${esc(t.phone || '-')}</td><td>${nStudents}</td><td>${confirmed} / ${trials.length}</td>
+      <td><button class="btn btn-sm btn-danger" onclick="EMA.deleteTeacher(${t.id})">Eliminar</button></td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="text-center text-muted">Sin maestros</td></tr>';
+  return `<h2 class="mb-3">Maestros</h2>
+  <div class="card p-3 mb-4"><h5>Nuevo maestro</h5>
+    <form class="row g-2" onsubmit="return EMA.createTeacher(event)">
+      <div class="col-md-3"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
+      <div class="col-md-2"><input name="username" class="form-control" placeholder="Usuario" required></div>
+      <div class="col-md-2"><input name="password" type="password" class="form-control" placeholder="Contraseña" minlength="6" required></div>
+      <div class="col-md-2"><input name="specialty" class="form-control" placeholder="Especialidad"></div>
+      <div class="col-md-2"><input name="phone" class="form-control" placeholder="Teléfono"></div>
+      <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
+      <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
+    </form></div>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Nombre</th><th>Usuario</th><th>Especialidad</th><th>Teléfono</th><th>Alumnos</th><th>Clases muestra</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="text-muted small">Al eliminar un maestro se borran sus registros en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication), porque desde el navegador no se puede borrar la cuenta de otro usuario.</p>`;
+}
+function viewStudents() {
+  const students = allRecords('students'), teachers = allRecords('teachers');
+  const counts = { pending: 0, declared: 0, paid: 0 };
+  const byStudent = {};
+  for (const s of students) {
+    const p = getPayment(s.id, payPeriod);
+    const status = (p && p.status) || 'pending';
+    counts[status in counts ? status : 'pending']++;
+    byStudent[String(s.id)] = { payment: p, status: status in counts ? status : 'pending' };
+  }
+  const periods = [...new Set([currentPeriod(), ...allRecords('payments').map((p) => p.period).filter(Boolean)])].sort().reverse();
+  const rows = students.map((s) => {
+    const pay = byStudent[String(s.id)];
+    const teacherBadges = studentTeachers(s.id).map((t) => `<span class="badge bg-secondary">${esc(t.full_name)}</span>
+      <button class="btn btn-sm btn-link text-danger p-0" title="Quitar" onclick="EMA.unassign(${t.id}, ${s.id})">×</button>`).join(' ') || '-';
+    const markBtn = pay.status === 'paid'
+      ? `<button class="btn btn-sm btn-outline-primary" onclick="EMA.markPayment(${s.id}, 'pending')">Marcar pendiente</button>`
+      : `<button class="btn btn-sm btn-success" onclick="EMA.markPayment(${s.id}, 'paid')">Marcar pagado</button>`;
+    return `<tr><td>${esc(s.full_name)}</td><td>${esc(s.parent_name || '-')}</td><td>${esc(s.parent_phone || s.phone || '-')}</td><td>${teacherBadges}</td>
+      <td>${statusBadge(pay.status)}</td>
+      <td class="d-flex flex-wrap gap-1">${markBtn}<button class="btn btn-sm btn-danger" onclick="EMA.deleteStudent(${s.id})">Eliminar</button></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="text-center text-muted">Sin alumnos</td></tr>';
+  const tOpts = teachers.map((t) => `<option value="${t.id}">${esc(t.full_name)}</option>`).join('');
+  const sOpts = students.map((s) => `<option value="${s.id}">${esc(s.full_name)}</option>`).join('');
+  const dayOpts = DAYS.map((d) => `<option value="${d}">${d}</option>`).join('');
+  return `<h2 class="mb-3">Alumnos</h2>
+  <div class="card p-3 mb-4"><h5>Nuevo alumno</h5>
+    <form class="row g-2" onsubmit="return EMA.createStudent(event)">
+      <div class="col-md-4"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
+      <div class="col-md-3"><input name="parent_name" class="form-control" placeholder="Padre/Madre"></div>
+      <div class="col-md-3"><input name="parent_phone" class="form-control" placeholder="Tel. padre/madre"></div>
+      <div class="col-md-3"><select name="teacher_id" class="form-select"><option value="">Maestro (opcional)</option>${tOpts}</select></div>
+      <div class="col-md-3"><select name="day_of_week" class="form-select"><option value="">Día (opcional)</option>${dayOpts}</select></div>
+      <div class="col-md-3"><input name="start_time" type="time" class="form-control"></div>
+      <div class="col-md-3"><input name="end_time" type="time" class="form-control"></div>
+      <div class="col-12 col-md-3"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
+    </form></div>
+  <h5>Asignar alumno a maestro</h5>
+  <form class="row g-2 mb-4" onsubmit="return EMA.assignStudent(event)">
+    <div class="col-md-5"><select name="teacher_id" class="form-select" required><option value="">Maestro</option>${tOpts}</select></div>
+    <div class="col-md-5"><select name="student_id" class="form-select" required><option value="">Alumno</option>${sOpts}</select></div>
+    <div class="col-md-2"><button class="btn btn-success w-100" type="submit">Asignar</button></div>
+  </form>
+  <div class="card p-3 mb-4"><h5>Crear acceso de alumno</h5>
+    <p class="text-muted small mb-2">Añadido de la versión B: en el Flask original los alumnos no tenían login. Aquí el director puede crearles usuario y contraseña para que vean su panel.</p>
+    <form class="row g-2" onsubmit="return EMA.createStudentAccess(event)">
+      <div class="col-md-4"><select name="student_id" class="form-select" required><option value="">Alumno</option>${sOpts}</select></div>
+      <div class="col-md-3"><input name="username" class="form-control" placeholder="Usuario" required></div>
+      <div class="col-md-3"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear acceso</button></div>
+    </form></div>
+  <h5 class="mt-4">Pagos del mes</h5>
+  <div class="card p-3 mb-3">
+    <form class="row g-2 align-items-end" onsubmit="return EMA.setPeriod(event)">
+      <div class="col-12 col-md-4"><label class="form-label">Mes y año</label><input type="month" name="period" class="form-control" value="${payPeriod}"></div>
+      <div class="col-12 col-md-3"><button class="btn btn-primary w-100" type="submit">Ver mes</button></div>
+      <div class="col-12 col-md-5 d-flex flex-wrap gap-2 pb-1">
+        <span class="badge bg-danger">Pendientes: ${counts.pending}</span>
+        <span class="badge bg-warning">Declarados: ${counts.declared}</span>
+        <span class="badge bg-success">Pagados: ${counts.paid}</span>
+      </div>
+    </form>
+    <p class="text-muted small mb-0 mt-2">${periodLabel(payPeriod)}: al inicio de cada mes los alumnos aparecen en rojo (pendiente); pasa a amarillo cuando el alumno registra su pago y a verde cuando tú lo confirmas.</p>
+  </div>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Alumno</th><th>Padre/Madre</th><th>Tel.</th><th>Maestros</th><th>Pago del mes</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function viewSchedules() {
+  const schedules = allRecords('schedules'), teachers = allRecords('teachers'), students = allRecords('students');
+  const rows = schedules.map((s) => {
+    const t = getById('teachers', s.teacher_id);
+    return `<tr><td>${esc(s.day_of_week)}</td><td>${esc(s.start_time)} - ${esc(s.end_time)}</td><td>${esc(t ? t.full_name : '-')}</td><td>${esc(subjectName(s))}</td><td>${esc(s.room || '-')}</td>
+      <td><button class="btn btn-sm btn-danger" onclick="EMA.deleteSchedule(${s.id})">Eliminar</button></td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="text-center text-muted">Sin horarios</td></tr>';
+  const tOpts = teachers.map((t) => `<option value="${t.id}">${esc(t.full_name)}</option>`).join('');
+  const sOpts = students.map((s) => `<option value="${s.id}">${esc(s.full_name)}</option>`).join('');
+  const dayOpts = DAYS.map((d) => `<option value="${d}">${d}</option>`).join('');
+  return `<h2 class="mb-3">Horarios</h2>
+  <div class="card p-3 mb-4"><h5>Nuevo horario</h5>
+    <form class="row g-2" onsubmit="return EMA.createSchedule(event)">
+      <div class="col-md-3"><select name="teacher_id" class="form-select" required><option value="">Maestro</option>${tOpts}</select></div>
+      <div class="col-md-3"><select name="student_id" class="form-select"><option value="">Alumno (o grupo)</option>${sOpts}</select></div>
+      <div class="col-md-2"><input name="group_name" class="form-control" placeholder="Nombre grupo"></div>
+      <div class="col-md-2"><select name="day_of_week" class="form-select" required><option value="">Día</option>${dayOpts}</select></div>
+      <div class="col-md-1"><input name="start_time" type="time" class="form-control" required></div>
+      <div class="col-md-1"><input name="end_time" type="time" class="form-control" required></div>
+      <div class="col-md-2"><input name="room" class="form-control" placeholder="Sala"></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
+    </form></div>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Maestro</th><th>Alumno/Grupo</th><th>Sala</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function viewTrials() {
+  const trials = allRecords('trialClasses');
+  trials.sort((a, b) => `${a.date || ''}${a.start_time || ''}`.localeCompare(`${b.date || ''}${b.start_time || ''}`));
+  const groups = groupTrialsByMonth(trials);
+  const body = groups.map(({ label, items }) => {
+    const rows = items.map((t) => {
+      const m = getById('teachers', t.teacher_id);
+      const actions = t.status === 'pending'
+        ? `<button class="btn btn-sm btn-success" onclick="EMA.confirmTrial(${t.id}, 'confirmed')">Confirmar</button>
+           <button class="btn btn-sm btn-outline-primary" onclick="EMA.confirmTrial(${t.id}, 'rejected')">Rechazar</button>`
+        : `<span class="text-muted small align-self-center">${esc(t.confirmed_by || '-')}</span>`;
+      return `<tr><td>${esc(t.date)}</td><td>${esc(t.start_time)}</td><td>${esc(m ? m.full_name : '-')}</td><td>${statusBadge(t.status)}</td>
+        <td class="d-flex flex-wrap gap-1">${actions}<button class="btn btn-sm btn-danger" onclick="EMA.deleteTrial(${t.id})">Eliminar</button></td></tr>`;
+    }).join('');
+    return `<h4 class="mt-4 d-flex align-items-center gap-2">${esc(label)} <span class="badge bg-secondary">${items.length}</span></h4>
+      <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Fecha</th><th>Hora de inicio</th><th>Maestro</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }).join('') || '<p class="text-muted">Sin clases muestra registradas.</p>';
+  return `<h2 class="mb-3">Clases muestra</h2>
+  <p class="text-muted">Confirma o rechaza las clases muestra registradas por los maestros. Los registros se agrupan por mes y año.</p>${body}`;
+}
+function viewRequests() {
+  const reqs = [...allRecords('passwordRequests')].sort((a, b) => ((a.status !== 'pending') - (b.status !== 'pending')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  const rows = reqs.map((r) => {
+    const actions = r.status === 'pending'
+      ? `<button class="btn btn-sm btn-success" onclick="EMA.approveRequest(${r.id})">Aprobar</button>
+         <button class="btn btn-sm btn-outline-primary" onclick="EMA.rejectRequest(${r.id})">Rechazar</button>`
+      : `<span class="text-muted">${esc(r.resolved_at || '-')}</span>`;
+    return `<tr><td>${esc(r.username)}</td><td>${statusBadge(r.status)}</td><td>${esc((r.created_at || '').slice(0, 19).replace('T', ' '))}</td><td>${actions}</td></tr>`;
+  }).join('') || '<tr><td colspan="4" class="text-center text-muted">Sin solicitudes</td></tr>';
+  return `<h2 class="mb-3">Solicitudes de contraseña</h2>
+  <p class="text-muted">Autoriza o rechaza las solicitudes de restablecimiento. Al aprobar, se envía un correo de restablecimiento a la cuenta (solo si el usuario tiene un correo real registrado; las cuentas creadas solo con usuario usan <code>@ema.local</code> y no reciben correo — en ese caso crea una cuenta nueva con correo real).</p>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Usuario</th><th>Estado</th><th>Fecha</th><th>Acciones</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function viewUsers() {
+  const users = [...allRecords('users')].sort((a, b) => ({ director: 0, admin: 1, teacher: 2, student: 3 }[a.role] ?? 9) - ({ director: 0, admin: 1, teacher: 2, student: 3 }[b.role] ?? 9) || String(a.username).localeCompare(String(b.username)));
+  const rows = users.map((u) => {
+    const badge = u.role === 'director' ? 'bg-danger' : u.role === 'admin' ? 'bg-warning' : 'bg-secondary';
+    const del = (u.role === 'admin' || u.role === 'director') && String(u.id) !== String(profile.id)
+      ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteAdminUser(${u.id})">Eliminar</button>` : '<span class="text-muted">-</span>';
+    return `<tr><td>${esc(u.username)}</td><td><span class="badge ${badge}">${esc(ROLE_LABELS[u.role] || u.role)}</span></td><td>${strToBool(u.is_active) ? 'Sí' : 'No'}</td><td>${esc((u.created_at || '').slice(0, 10))}</td><td>${del}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin usuarios</td></tr>';
+  return `<h2 class="mb-3">Usuarios administradores</h2>
+  <p class="text-muted">Crea usuarios con nivel de administrador. El administrador tiene los mismos permisos que el director.</p>
+  <div class="card p-3 mb-4"><h5>Nuevo usuario administrador</h5>
+    <form class="row g-2" onsubmit="return EMA.createAdminUser(event)">
+      <div class="col-md-4"><input name="username" class="form-control" placeholder="Usuario" required></div>
+      <div class="col-md-4"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
+      <div class="col-md-2"><select name="role" class="form-select"><option value="admin">Administrador</option><option value="director">Director</option></select></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
+      <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
+    </form></div>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Usuario</th><th>Rol</th><th>Activo</th><th>Creado</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="text-muted small">Al eliminar un administrador se borra su registro en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication).</p>`;
+}
+function viewDiagnostics() {
+  const counts = COLLECTIONS.map((c) => `${c}=${allRecords(c).length}`).join(', ');
+  const result = diagResult ? `<div class="alert alert-${diagResult.ok ? 'success' : 'danger'}">${esc(diagResult.text)}</div>` : '';
+  return `<h2 class="mb-3">Diagnóstico de la base de datos</h2>
+  <p class="text-muted">Comprueba la conexión con Firebase Realtime Database (lectura y escritura).</p>
+  <div class="card p-3 mb-3">
+    <p class="mb-1"><strong>Database URL:</strong> ${esc(db ? (FIREBASE_CONFIG.databaseURL || '(sin databaseURL en la config)') : 'Sin configurar')}</p>
+    <p class="mb-1"><strong>Proyecto:</strong> ${esc(FIREBASE_CONFIG.projectId || 'Sin configurar')}</p>
+    <p class="mb-0 text-muted small">Las reglas de RTDB están en <code>firebase-rules.json</code>; súbelas en la consola (Realtime Database &gt; Reglas).</p>
+  </div>
+  <button class="btn btn-primary mb-3" onclick="EMA.runDiagnostics()">Ejecutar diagnóstico</button>
+  ${result}
+  <div class="alert alert-info">Lectura: ${esc(counts)}</div>`;
+}
+
+// ---------------- Vistas: maestro y alumno ----------------
+function viewTeacher() {
+  const teacher = teacherByUser(profile.id);
+  if (!teacher) return `<div class="alert alert-danger">Perfil de maestro no encontrado.</div>`;
+  const scheds = allRecords('schedules').filter((s) => String(s.teacher_id) === String(teacher.id));
+  const trials = allRecords('trialClasses').filter((t) => String(t.teacher_id) === String(teacher.id));
+  trials.sort((a, b) => `${b.date || ''}${b.start_time || ''}`.localeCompare(`${a.date || ''}${a.start_time || ''}`));
+  const confirmed = trials.filter((t) => t.status === 'confirmed').length;
+  const pending = trials.filter((t) => t.status === 'pending').length;
+  const studentsList = teacherStudents(teacher.id).map((s) => `<li class="list-group-item">${esc(s.full_name)} ${s.parent_name ? `<small class="text-muted">(${esc(s.parent_name)})</small>` : ''}</li>`).join('') || '<li class="list-group-item text-muted">Sin alumnos asignados</li>';
+  const schedRows = scheds.map((s) => `<tr><td>${esc(s.day_of_week)}</td><td>${esc(s.start_time)} - ${esc(s.end_time)}</td><td>${esc(subjectName(s))}</td><td>${esc(s.room || '-')}</td></tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted">Sin horarios</td></tr>';
+  const groups = groupTrialsByMonth(trials);
+  const groupsHtml = groups.map(({ label, items }) => {
+    const rows = items.map((t) => `<tr><td>${esc(t.date)}</td><td>${esc(t.start_time)}</td><td>${statusBadge(t.status)}</td></tr>`).join('');
+    return `<h5 class="mt-3 d-flex align-items-center gap-2">${esc(label)} <span class="badge bg-secondary">${items.length}</span></h5>
+    <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Fecha</th><th>Hora de inicio</th><th>Estado</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }).join('') || '<p class="text-muted">Sin clases muestra registradas.</p>';
+  return `<h2 class="mb-3">Hola, ${esc(teacher.full_name)}</h2>
+  <p class="text-muted">Especialidad: ${esc(teacher.specialty || '-')}</p>
+  <h4>Mis alumnos</h4><ul class="list-group mb-4">${studentsList}</ul>
+  <h4>Mis horarios</h4>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Alumno/Grupo</th><th>Sala</th></tr></thead><tbody>${schedRows}</tbody></table></div>
+  <h4 class="mt-4">Clases muestra</h4>
+  <div class="row g-2 mb-3">
+    <div class="col-6 col-md-3"><div class="card p-3 text-center"><span class="display-6">${confirmed}</span><small class="text-muted">Confirmadas</small></div></div>
+    <div class="col-6 col-md-3"><div class="card p-3 text-center"><span class="display-6">${pending}</span><small class="text-muted">Pendientes</small></div></div>
+  </div>
+  <div class="card p-3 mb-3"><h5>Registrar clase muestra</h5>
+    <form class="row g-2 align-items-end" onsubmit="return EMA.createTrial(event)">
+      <div class="col-6 col-md-3"><label class="form-label">Día</label><input name="date" type="date" class="form-control" required></div>
+      <div class="col-6 col-md-3"><label class="form-label">Hora de inicio</label><input name="start_time" type="time" class="form-control" required></div>
+      <div class="col-12 col-md-2"><button class="btn btn-primary w-100" type="submit">Registrar</button></div>
+    </form></div>
+  ${groupsHtml}`;
+}
+function viewStudent() {
+  const student = studentByUser(profile.id);
+  if (!student) return `<div class="alert alert-danger">Perfil de alumno no encontrado.</div>`;
+  const period = currentPeriod();
+  const payment = getPayment(student.id, period);
+  const paymentStatus = (payment && payment.status) || 'pending';
+  const history = allRecords('payments').filter((p) => String(p.student_id) === String(student.id));
+  history.sort((a, b) => String(b.period || '').localeCompare(String(a.period || '')));
+  const historyHtml = history.length ? `<h4>Historial de pagos</h4><div class="table-responsive mb-4"><table class="table table-striped">
+    <thead><tr><th>Periodo</th><th>Estado</th><th>Declarado</th><th>Pagado</th></tr></thead><tbody>
+    ${history.map((p) => `<tr><td>${esc(periodLabel(p.period))}</td><td>${statusBadge(p.status)}</td><td>${esc((p.declared_at || '').slice(0, 10) || '-')}</td><td>${esc((p.paid_at || '').slice(0, 10) || '-')}</td></tr>`).join('')}
+    </tbody></table></div>` : '';
+  const declare = paymentStatus === 'pending'
+    ? `<button class="btn btn-success" onclick="EMA.declarePayment()">Registrar pago del mes</button>`
+    : paymentStatus === 'declared' ? '<span class="text-muted small">Esperando confirmación del director</span>'
+    : `<span class="text-muted small">Confirmado por: ${esc(payment.confirmed_by || '-')}</span>`;
+  const teachersList = studentTeachers(student.id).map((t) => `<li class="list-group-item">${esc(t.full_name)} <small class="text-muted">(${esc(t.specialty || 'Maestro')})</small></li>`).join('') || '<li class="list-group-item text-muted">Sin maestro asignado</li>';
+  const scheds = allRecords('schedules').filter((s) => String(s.student_id) === String(student.id));
+  const schedRows = scheds.map((s) => {
+    const t = getById('teachers', s.teacher_id);
+    return `<tr><td>${esc(s.day_of_week)}</td><td>${esc(s.start_time)} - ${esc(s.end_time)}</td><td>${esc(t ? t.full_name : '-')}</td><td>${esc(s.room || '-')}</td></tr>`;
+  }).join('') || '<tr><td colspan="4" class="text-center text-muted">Sin horarios</td></tr>';
+  return `<h2 class="mb-3">Hola, ${esc(student.full_name)}</h2>
+  <h4>Mi pago del mes</h4>
+  <div class="card p-3 mb-3"><div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div><h5 class="mb-2">${esc(periodLabel(period))}</h5>${statusBadge(paymentStatus)}</div>
+    <div class="text-end">${declare}</div>
+  </div></div>
+  ${historyHtml}
+  <h4>Mis maestros</h4><ul class="list-group mb-4">${teachersList}</ul>
+  <h4>Mi horario</h4>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Maestro</th><th>Sala</th></tr></thead><tbody>${schedRows}</tbody></table></div>`;
+}
+
+// ---------------- Acciones del director ----------------
+async function createUserWithProfile({ username, password, role, email, teacherId = '', studentId = '' }) {
+  const uname = String(username).trim();
+  if (!uname || password.length < 6) throw new Error('Usuario y contraseña (mín. 6) son obligatorios.');
+  if (allRecords('users').some((u) => u.username === uname)) throw new Error('El usuario ya existe.');
+  const authEmail = email && String(email).trim() ? String(email).trim() : authEmailFor(uname);
+  const cred = await createAuthAccountAsDirector(authEmail, password);
+  const id = await appendRecord('users', {
+    username: uname, email: authEmail, password_hash: '', role, is_active: true,
+    created_at: nowIso(), teacher_id: teacherId, student_id: studentId, firebaseUid: cred.uid
+  });
+  return { id, uid: cred.uid };
+}
+async function doCreateTeacher(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    const { id: uid } = await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: 'teacher', email: f.get('email') });
+    await appendRecord('teachers', {
+      user_id: uid, full_name: String(f.get('full_name')).trim(), phone: f.get('phone') || '',
+      email: f.get('email') || '', specialty: f.get('specialty') || '', bio: '', created_at: nowIso()
+    });
+    flash('Maestro creado.', 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doCreateAdminUser(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: f.get('role') || 'admin', email: f.get('email') });
+    flash(`Usuario ${ROLE_LABELS[f.get('role')] || f.get('role')} "${f.get('username')}" creado.`, 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doCreateStudentAccess(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const studentId = f.get('student_id');
+  try {
+    const student = getById('students', studentId);
+    if (!student) throw new Error('Alumno no encontrado.');
+    if (student.user_id) throw new Error('Ese alumno ya tiene acceso creado.');
+    const { id: uid } = await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: 'student', email: '', studentId });
+    await updateRecord('students', studentId, { user_id: uid });
+    flash(`Acceso creado para ${student.full_name}.`, 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doCreateStudent(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const fullName = String(f.get('full_name') || '').trim();
+  if (!fullName) { flash('El nombre es obligatorio.', 'danger'); return false; }
+  try {
+    const sid = await appendRecord('students', {
+      user_id: '', full_name: fullName, phone: '', email: '', birthdate: '',
+      parent_name: f.get('parent_name') || '', parent_phone: f.get('parent_phone') || '',
+      parent_email: '', notes: '', created_at: nowIso()
+    });
+    const teacherId = f.get('teacher_id');
+    if (teacherId) {
+      await appendRecord('teacherStudent', { teacher_id: Number(teacherId), student_id: sid, assigned_at: nowIso() });
+      const day = f.get('day_of_week'), start = f.get('start_time'), end = f.get('end_time');
+      if (day && start && end) {
+        await appendRecord('schedules', {
+          teacher_id: Number(teacherId), student_id: sid, group_name: '', day_of_week: day,
+          start_time: start, end_time: end, room: '', notes: '', created_at: nowIso()
+        });
+      }
+    }
+    flash('Alumno creado.', 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doAssignStudent(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const teacherId = f.get('teacher_id'), studentId = f.get('student_id');
+  try {
+    const exists = allRecords('teacherStudent').some((r) => String(r.teacher_id) === String(teacherId) && String(r.student_id) === String(studentId));
+    if (!exists) {
+      await appendRecord('teacherStudent', { teacher_id: Number(teacherId), student_id: Number(studentId), assigned_at: nowIso() });
+      const t = getById('teachers', teacherId), s = getById('students', studentId);
+      flash(`${s.full_name} asignado a ${t.full_name}.`, 'success');
+    } else flash('Ya estaba asignado.', 'info');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doCreateSchedule(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await appendRecord('schedules', {
+      teacher_id: Number(f.get('teacher_id')), student_id: f.get('student_id') ? Number(f.get('student_id')) : '',
+      group_name: f.get('group_name') || '', day_of_week: f.get('day_of_week'), start_time: f.get('start_time'),
+      end_time: f.get('end_time'), room: f.get('room') || '', notes: '', created_at: nowIso()
+    });
+    flash('Horario creado.', 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doSetPeriod(e) {
+  e.preventDefault();
+  payPeriod = new FormData(e.target).get('period') || currentPeriod();
+  render();
+  return false;
+}
+async function doMarkPayment(studentId, status) {
+  try {
+    const student = getById('students', studentId);
+    if (!student) return;
+    const existing = getPayment(studentId, payPeriod);
+    if (existing) {
+      await updateRecord('payments', existing.id, { status, paid_at: status === 'paid' ? nowIso() : '', confirmed_by: status === 'paid' ? profile.username : '' });
+    } else {
+      await appendRecord('payments', { student_id: studentId, period: payPeriod, status, declared_at: '', paid_at: status === 'paid' ? nowIso() : '', confirmed_by: status === 'paid' ? profile.username : '', notes: '' });
+    }
+    flash(`Pago de ${student.full_name} marcado como ${status === 'paid' ? 'pagado' : 'pendiente'}.`, 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteTeacher(teacherId) {
+  if (!confirm('¿Eliminar maestro?')) return;
+  try {
+    const teacher = getById('teachers', teacherId);
+    if (teacher && teacher.user_id) await deleteRecord('users', teacher.user_id);
+    await deleteRecord('teachers', teacherId);
+    flash('Maestro eliminado. Recuerda borrar su cuenta en la consola de Firebase (Authentication).', 'info');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteStudent(studentId) {
+  if (!confirm('¿Eliminar alumno?')) return;
+  try {
+    const student = getById('students', studentId);
+    if (student && student.user_id) await deleteRecord('users', student.user_id);
+    await deleteRecord('students', studentId);
+    flash('Alumno eliminado.', 'info');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteAdminUser(userId) {
+  if (!confirm('¿Eliminar usuario?')) return;
+  try {
+    const user = getById('users', userId);
+    if (!user) return;
+    if (String(user.id) === String(profile.id)) { flash('No puedes eliminar tu propio usuario.', 'danger'); return; }
+    await deleteRecord('users', userId);
+    flash(`Usuario "${user.username}" eliminado. Recuerda borrar su cuenta en la consola de Firebase (Authentication).`, 'info');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteSchedule(schedId) {
+  if (!confirm('¿Eliminar horario?')) return;
+  try { await deleteRecord('schedules', schedId); flash('Horario eliminado.', 'info'); } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doConfirmTrial(trialId, status) {
+  try {
+    await updateRecord('trialClasses', trialId, { status, confirmed_at: nowIso(), confirmed_by: profile.username });
+    flash(status === 'confirmed' ? 'Clase muestra confirmada.' : 'Clase muestra rechazada.', 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteTrial(trialId) {
+  if (!confirm('¿Eliminar este registro de clase muestra?')) return;
+  try { await deleteRecord('trialClasses', trialId); flash('Registro de clase muestra eliminado.', 'info'); } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doApproveRequest(reqId) {
+  try {
+    const req = getById('passwordRequests', reqId);
+    if (!req || req.status !== 'pending') { flash('Solicitud no válida.', 'danger'); return; }
+    const user = allRecords('users').find((u) => u.username === req.username);
+    if (!user) { flash('Usuario no encontrado.', 'danger'); return; }
+    if (!user.email || isPlaceholderEmail(user.email)) {
+      flash(`No se puede enviar el restablecimiento: ${user.username} no tiene correo real (usa @ema.local). Crea una cuenta nueva con correo real o pídele que use "Cambiar contraseña" con su sesión actual.`, 'warning');
+      return;
+    }
+    await sendPasswordResetEmail(auth, user.email);
+    await updateRecord('passwordRequests', reqId, { status: 'approved', resolved_at: nowIso() });
+    flash(`Solicitud aprobada. Se envió el correo de restablecimiento a ${user.email}.`, 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doRejectRequest(reqId) {
+  try {
+    await updateRecord('passwordRequests', reqId, { status: 'rejected', resolved_at: nowIso() });
+    flash('Solicitud rechazada.', 'info');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doRunDiagnostics() {
+  try {
+    const counts = COLLECTIONS.map((c) => `${c}=${allRecords(c).length}`).join(', ');
+    const testId = await appendRecord('trialClasses', {
+      teacher_id: '', prospect_name: 'PRUEBA DE DIAGNOSTICO', phone: '', date: new Date().toISOString().slice(0, 10),
+      start_time: '00:00', end_time: '', notes: 'Registro de prueba; se elimina automáticamente.',
+      status: 'test', created_at: nowIso(), confirmed_at: '', confirmed_by: ''
+    });
+    await deleteRecord('trialClasses', testId);
+    diagResult = { ok: true, text: `Lectura OK: ${counts}. Escritura OK (registro de prueba ${testId} creado y eliminado).` };
+  } catch (err) { diagResult = { ok: false, text: `Diagnóstico falló: ${fbErrorMessage(err)}` }; }
+  render();
+}
+
+// ---------------- Acciones de maestro y alumno ----------------
+async function doCreateTrial(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const teacher = teacherByUser(profile.id);
+  if (!teacher) { flash('Perfil de maestro no encontrado.', 'danger'); return false; }
+  try {
+    await appendRecord('trialClasses', {
+      teacher_id: teacher.id, prospect_name: 'Clase muestra', phone: '', date: f.get('date'),
+      start_time: f.get('start_time'), end_time: '', notes: '', status: 'pending',
+      created_at: nowIso(), confirmed_at: '', confirmed_by: ''
+    });
+    flash('Clase muestra registrada. Queda pendiente de confirmación del director.', 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeclarePayment() {
+  const student = studentByUser(profile.id);
+  if (!student) { flash('Perfil de alumno no encontrado.', 'danger'); return; }
+  const period = currentPeriod();
+  try {
+    const existing = getPayment(student.id, period);
+    if (existing && existing.status === 'paid') { flash('El pago de este mes ya está confirmado por el director.', 'info'); return; }
+    if (existing) { flash('Ya registraste tu pago de este mes; espera la confirmación del director.', 'info'); return; }
+    await appendRecord('payments', { student_id: student.id, period, status: 'declared', declared_at: nowIso(), paid_at: '', confirmed_by: '', notes: '' });
+    flash('Pago registrado. El director lo marcará como pagado.', 'success');
+  } catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+async function doUnassign(teacherId, studentId) {
+  try { await deleteTeacherStudent(teacherId, studentId); flash('Asignación eliminada.', 'info'); }
+  catch (err) { flash(fbErrorMessage(err), 'danger'); }
+}
+
+// ---------------- Mapa de vistas y arranque ----------------
+const VIEWS = {
+  login: () => viewLogin(false), forgot: viewForgot, setup: viewSetup, account: viewAccount,
+  director: viewDirector, teachers: viewTeachers, students: viewStudents, schedules: viewSchedules,
+  trials: viewTrials, requests: viewRequests, users: viewUsers, diagnostics: viewDiagnostics,
+  teacher: viewTeacher, student: viewStudent
+};
+window.EMA = {
+  login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
+  createTeacher: doCreateTeacher, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
+  createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
+  setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
+  deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
+  confirmTrial: doConfirmTrial, deleteTrial: doDeleteTrial, approveRequest: doApproveRequest,
+  rejectRequest: doRejectRequest, runDiagnostics: doRunDiagnostics, createTrial: doCreateTrial,
+  declarePayment: doDeclarePayment, unassign: doUnassign
+};
+$('#navToggle').addEventListener('click', () => $('#mainNav').classList.toggle('show'));
+initFirebase();
+if (configured) {
+  onAuthStateChanged(auth, (user) => {
+    fbUser = user;
+    if (user) { startDataListener(); refreshProfile(); }
+    else { profile = null; dataLoaded = false; data = {}; }
+    render();
+  });
+}
+render();

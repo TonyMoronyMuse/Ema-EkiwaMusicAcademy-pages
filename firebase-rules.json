@@ -1,0 +1,19 @@
+{
+  "rules": {
+    "ema": {
+      // Todo lo demás: solo usuarios autenticados (igual que en Pendientes DDG
+      // y ColabMuse: ".read": "auth != null", ".write": "auth != null").
+      ".read": "auth != null",
+      ".write": "auth != null",
+      // Excepción: cualquiera puede CREAR una solicitud de restablecimiento
+      // de contraseña (la pantalla "Olvidé mi contraseña" no tiene sesión).
+      // Solo crear (no leer, no modificar, no borrar) y solo con estado
+      // "pending". El director la resuelve ya autenticado.
+      "passwordRequests": {
+        "$req": {
+          ".write": "!data.exists() && newData.child('status').val() == 'pending'"
+        }
+      }
+    }
+  }
+}
