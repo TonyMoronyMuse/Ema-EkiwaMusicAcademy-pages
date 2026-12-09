@@ -37,11 +37,18 @@ const FIREBASE_CONFIG = {
 const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const ROLE_LABELS = { director: 'Director', admin: 'Administrador', teacher: 'Maestro', student: 'Alumno' };
+// --- Modalidad del maestro (2026-12-09, Tony) ---
+// teachers.modality: 'presencial' | 'en_linea' | 'ambos'. Maestros viejos sin el campo = Presencial.
+const MODALITY_LABELS = { presencial: 'Presencial', en_linea: 'En línea', ambos: 'Ambos' };
+const MODALITY_BADGE_CLASS = { presencial: 'bg-primary', en_linea: 'bg-success', ambos: 'bg-info text-dark' };
+const modalityOf = (t) => ['presencial', 'en_linea', 'ambos'].includes(t && t.modality) ? t.modality : 'presencial';
+const modalityBadge = (t) => { const m = modalityOf(t); return `<span class="badge ${MODALITY_BADGE_CLASS[m]}">${MODALITY_LABELS[m]}</span>`; };
 // Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
-const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments'];
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties'];
 const SCHEMAS = {
   users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
-  teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'created_at'],
+  teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'modality', 'created_at'],
+  specialties: ['id', 'name', 'created_by', 'created_at'],
   students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
   teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
   schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
@@ -457,22 +464,37 @@ function viewTeachers() {
     const nStudents = teacherStudents(t.id).length;
     const trials = allRecords('trialClasses').filter((x) => String(x.teacher_id) === String(t.id));
     const confirmed = trials.filter((x) => x.status === 'confirmed').length;
-    return `<tr><td>${esc(t.full_name)}</td><td>${esc(u ? u.username : '-')}</td><td>${esc(t.specialty || '-')}</td><td>${esc(t.phone || '-')}</td><td>${nStudents}</td><td>${confirmed} / ${trials.length}</td>
+    return `<tr><td>${esc(t.full_name)}</td><td>${esc(u ? u.username : '-')}</td><td>${esc(t.specialty || '-')}</td><td>${modalityBadge(t)}</td><td>${esc(t.phone || '-')}</td><td>${nStudents}</td><td>${confirmed} / ${trials.length}</td>
       <td><button class="btn btn-sm btn-danger" onclick="EMA.deleteTeacher(${t.id})">Eliminar</button></td></tr>`;
-  }).join('') || '<tr><td colspan="7" class="text-center text-muted">Sin maestros</td></tr>';
+  }).join('') || '<tr><td colspan="8" class="text-center text-muted">Sin maestros</td></tr>';
+  const specialties = allRecords('specialties').sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const specOpts = specialties.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+  const specSelect = specialties.length
+    ? `<select name="specialty" class="form-select" required><option value="">Especialidad (etiqueta)</option>${specOpts}</select>`
+    : `<select name="specialty" class="form-select" required><option value="">Crea primero una etiqueta abajo</option></select>`;
+  const specTags = specialties.map((s) => `<span class="badge bg-secondary me-1 mb-1">${esc(s.name)} <a href="#" class="text-white text-decoration-none" onclick="EMA.deleteSpecialty(${s.id});return false;" title="Eliminar etiqueta">&times;</a></span>`).join('') || '<span class="text-muted small">Sin etiquetas todavía.</span>';
   return `<h2 class="mb-3">Maestros</h2>
+  <div class="card p-3 mb-4"><h5>Especialidades (etiquetas)</h5>
+    <p class="text-muted small mb-2">Solo el director o el administrador crean las etiquetas. Al crear un maestro se elige una de aquí, no se escribe a mano.</p>
+    <div class="mb-2">${specTags}</div>
+    <form class="row g-2" onsubmit="return EMA.createSpecialty(event)">
+      <div class="col-md-4"><input name="name" class="form-control" placeholder="Nueva etiqueta, ej. Batería" required></div>
+      <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Crear etiqueta</button></div>
+      ${!specialties.length ? `<div class="col-md-4"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.seedSpecialties()">Crear etiquetas desde los maestros actuales</button></div>` : ''}
+    </form></div>
   <div class="card p-3 mb-4"><h5>Nuevo maestro</h5>
     <form class="row g-2" onsubmit="return EMA.createTeacher(event)">
       <div class="col-md-3"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
       <div class="col-md-2"><input name="username" class="form-control" placeholder="Usuario" required></div>
       <div class="col-md-2"><input name="password" type="password" class="form-control" placeholder="Contraseña" minlength="6" required></div>
       <div class="col-md-2"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
-      <div class="col-md-2"><input name="specialty" class="form-control" placeholder="Especialidad"></div>
+      <div class="col-md-2">${specSelect}</div>
+      <div class="col-md-2"><select name="modality" class="form-select" required><option value="presencial" selected>Presencial</option><option value="en_linea">En línea</option><option value="ambos">Ambos</option></select></div>
       <div class="col-md-2"><input name="phone" class="form-control" placeholder="Teléfono"></div>
       <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
       <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
     </form></div>
-  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Nombre</th><th>Usuario</th><th>Especialidad</th><th>Teléfono</th><th>Alumnos</th><th>Clases muestra</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Nombre</th><th>Usuario</th><th>Especialidad</th><th>Modalidad</th><th>Teléfono</th><th>Alumnos</th><th>Clases muestra</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
   <p class="text-muted small">Al eliminar un maestro se borran sus registros en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication), porque desde el navegador no se puede borrar la cuenta de otro usuario.</p>`;
 }
 function viewStudents() {
@@ -639,7 +661,7 @@ function viewTeacher() {
     <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Fecha</th><th>Hora de inicio</th><th>Estado</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('') || '<p class="text-muted">Sin clases muestra registradas.</p>';
   return `<h2 class="mb-3">Hola, ${esc(teacher.full_name)}</h2>
-  <p class="text-muted">Especialidad: ${esc(teacher.specialty || '-')}</p>
+  <p class="text-muted">Especialidad: ${esc(teacher.specialty || '-')} · Modalidad: ${modalityBadge(teacher)}</p>
   <h4>Mis alumnos</h4><ul class="list-group mb-4">${studentsList}</ul>
   <h4>Mis horarios</h4>
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Alumno/Grupo</th><th>Sala</th></tr></thead><tbody>${schedRows}</tbody></table></div>
@@ -672,7 +694,7 @@ function viewStudent() {
     ? `<button class="btn btn-success" onclick="EMA.declarePayment()">Registrar pago del mes</button>`
     : paymentStatus === 'declared' ? '<span class="text-muted small">Esperando confirmación del director</span>'
     : `<span class="text-muted small">Confirmado por: ${esc(payment.confirmed_by || '-')}</span>`;
-  const teachersList = studentTeachers(student.id).map((t) => `<li class="list-group-item">${esc(t.full_name)} <small class="text-muted">(${esc(t.specialty || 'Maestro')})</small></li>`).join('') || '<li class="list-group-item text-muted">Sin maestro asignado</li>';
+  const teachersList = studentTeachers(student.id).map((t) => `<li class="list-group-item">${esc(t.full_name)} <small class="text-muted">(${esc(t.specialty || 'Maestro')} · ${esc(MODALITY_LABELS[modalityOf(t)])})</small></li>`).join('') || '<li class="list-group-item text-muted">Sin maestro asignado</li>';
   const scheds = allRecords('schedules').filter((s) => String(s.student_id) === String(student.id));
   const schedRows = scheds.map((s) => {
     const t = getById('teachers', s.teacher_id);
@@ -709,15 +731,38 @@ async function doCreateTeacher(e) {
   const pw = String(f.get('password') || ''), pw2 = String(f.get('confirm_password') || '');
   if (pw.length < 6) { flash('La contraseña debe tener al menos 6 caracteres.', 'danger'); return false; }
   if (pw !== pw2) { flash('Las contraseñas no coinciden. Escríbelas igual en los dos campos.', 'danger'); return false; }
+  const specName = String(f.get('specialty') || '').trim();
+  if (!specName) { flash('Elige una especialidad de las etiquetas creadas arriba.', 'danger'); return false; }
+  if (allRecords('specialties').length && !allRecords('specialties').some((s) => s.name === specName)) { flash('Esa especialidad no es una etiqueta creada por el director o el administrador.', 'danger'); return false; }
   try {
     const { id: uid } = await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: 'teacher', email: f.get('email') });
     await appendRecord('teachers', {
       user_id: uid, full_name: String(f.get('full_name')).trim(), phone: f.get('phone') || '',
-      email: f.get('email') || '', specialty: f.get('specialty') || '', bio: '', created_at: nowIso()
+      email: f.get('email') || '', specialty: specName, bio: '', modality: ['presencial', 'en_linea', 'ambos'].includes(f.get('modality')) ? f.get('modality') : 'presencial', created_at: nowIso()
     });
     flash('Maestro creado.', 'success');
   } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
+}
+async function doCreateSpecialty(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const name = String(f.get('name') || '').trim();
+  if (!name) { flash('Escribe el nombre de la etiqueta.', 'danger'); return false; }
+  if (allRecords('specialties').some((s) => String(s.name || '').toLowerCase() === name.toLowerCase())) { flash('Esa etiqueta ya existe.', 'danger'); return false; }
+  try { await appendRecord('specialties', { name, created_by: profile ? profile.username : '', created_at: nowIso() }); flash(`Etiqueta "${name}" creada.`, 'success'); e.target.reset(); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doSeedSpecialties() {
+  const names = [...new Set(allRecords('teachers').map((t) => String(t.specialty || '').trim()).filter(Boolean))];
+  if (!names.length) { flash('No hay especialidades en los maestros actuales para convertir en etiquetas.', 'info'); return; }
+  try { for (const name of names) { if (!allRecords('specialties').some((s) => String(s.name || '').toLowerCase() === name.toLowerCase())) await appendRecord('specialties', { name, created_by: profile ? profile.username : '', created_at: nowIso() }); } flash('Etiquetas creadas desde los maestros actuales: ' + names.join(', ') + '.', 'success'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+async function doDeleteSpecialty(id) {
+  if (!confirm('¿Eliminar esta etiqueta? Los maestros que la tengan conservan su especialidad como texto, pero ya no se podrá elegir al crear maestros nuevos.')) return;
+  try { await deleteRecord('specialties', id); flash('Etiqueta eliminada.', 'info'); } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
 async function doCreateAdminUser(e) {
   e.preventDefault();
@@ -929,7 +974,7 @@ const VIEWS = {
 };
 window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
-  createTeacher: doCreateTeacher, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
+  createTeacher: doCreateTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
