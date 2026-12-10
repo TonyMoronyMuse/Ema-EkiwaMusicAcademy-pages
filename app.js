@@ -665,8 +665,10 @@ function viewCourses() {
 
 // --- Reproductor propio EMA (v17, Tony) ---
 // El video se reproduce directo desde Drive en un <video> con controles propios; el enlace nunca se
-// muestra en la página y el clic derecho sobre el video está desactivado. Si el directo no carga
-// (descarga desactivada en Drive o revisión de virus de Google), cambia solo al reproductor de Drive.
+// muestra en la página y el clic derecho sobre el video está desactivado. Si el directo no carga por
+// red (descarga desactivada en Drive o revisión de virus), se queda el marco EMA con el motivo y un
+// botón manual para verlo en Drive (v18). Si no carga por formato (p. ej. .mkv, que el navegador no
+// reproduce directo), pasa solo al reproductor de Drive, que sí lo reproduce (v19).
 function fmtTime(s) {
   if (!isFinite(s) || s == null) return '0:00';
   const m = Math.floor(s / 60), sec = Math.floor(s % 60);
@@ -674,7 +676,7 @@ function fmtTime(s) {
 }
 function customPlayerHtml(ch) {
   return `<div class="card p-3 mb-4"><div id="emaPlayerWrap" style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25); background:#000;">
-    <video id="emaVideo" src="${driveStreamUrl(ch.drive_file_id)}" style="width:100%; display:block; background:#000;" preload="metadata" playsinline controlslist="nodownload" disablepictureinpicture oncontextmenu="return false" onclick="EMA.videoToggle()" ontimeupdate="EMA.videoTime(this)" onloadedmetadata="EMA.videoMeta(this)" onended="EMA.videoEnded(this)" onerror="EMA.videoError()"></video>
+    <video id="emaVideo" src="${driveStreamUrl(ch.drive_file_id)}" style="width:100%; display:block; background:#000;" preload="metadata" playsinline controlslist="nodownload" disablepictureinpicture oncontextmenu="return false" onclick="EMA.videoToggle()" ontimeupdate="EMA.videoTime(this)" onloadedmetadata="EMA.videoMeta(this)" onended="EMA.videoEnded(this)" onerror="EMA.videoError(this)"></video>
     <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px; pointer-events:none;">
       <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
       <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
@@ -698,8 +700,9 @@ function drivePlayerHtml(ch) {
       <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
     </div></div></div>`;
 }
-// Si el video directo no carga (descarga desactivada en Drive o revisión de virus de Google), ya NO se
-// cambia solo al reproductor de Drive: se queda el marco EMA con el motivo y un botón para verlo en Drive.
+// Si el video directo no carga por red (descarga desactivada en Drive o revisión de virus de Google),
+// se queda el marco EMA con el motivo y un botón para verlo en Drive (v18). El error por formato se
+// resuelve en videoError() pasando solo al reproductor de Drive (v19).
 function videoErrorCardHtml(ch) {
   return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; background:#111; box-shadow:0 4px 18px rgba(0,0,0,.25); padding:56px 20px 32px; text-align:center;">
     <div style="position:absolute; top:0; left:0; right:0; height:48px; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
@@ -727,10 +730,16 @@ function videoEnded() { const b = document.getElementById('emaPlayBtn'); if (b) 
 function videoSeek(el) { const v = videoEl(); if (v && v.duration) v.currentTime = v.duration * (Number(el.value) / 100); }
 function videoVol(el) { const v = videoEl(); if (v) v.volume = Number(el.value); }
 function videoFull() { const w = document.getElementById('emaPlayerWrap'); if (w && w.requestFullscreen) w.requestFullscreen(); }
-function videoError() {
+function videoError(v) {
   const ch = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
   const box = document.getElementById('emaPlayer');
-  if (ch && box) box.innerHTML = videoErrorCardHtml(ch);
+  if (!ch || !box) return;
+  // v.error.code: 2 = red (descarga desactivada o revisión de virus), 3 = no se pudo decodificar,
+  // 4 = formato no soportado (p. ej. .mkv en el celular). Drive sí reproduce esos formatos, así que
+  // en error de formato se pasa solo a su reproductor con la barra EMA; en error de red se avisa.
+  const code = v && v.error ? v.error.code : 0;
+  if (code === 3 || code === 4) { box.innerHTML = drivePlayerHtml(ch); return; }
+  box.innerHTML = videoErrorCardHtml(ch);
 }
 function videoDriveFallback() {
   const ch = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
@@ -760,7 +769,8 @@ function courseDetail(course) {
   const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
   const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
   // Reproductor propio EMA (v17): el video se reproduce directo desde Drive en un <video> con controles
-  // propios; el enlace nunca se muestra. Si el directo falla, cambia solo al reproductor de Drive.
+  // propios; el enlace nunca se muestra. Si el directo falla por red se avisa con el motivo y un botón
+// manual a Drive; si falla por formato (.mkv y similares) pasa solo al reproductor de Drive (v19).
   const player = selected ? `<div id="emaPlayer">${customPlayerHtml(selected)}</div>${selected.description ? `<p class="text-muted">${esc(selected.description)}</p>` : ''}` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
