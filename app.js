@@ -69,6 +69,7 @@ let fbUser = null;          // usuario de Firebase Auth
 let profile = null;         // registro en /ema/users (o null si no tiene perfil)
 let data = {};              // colecciones RTDB en memoria (escucha en vivo)
 let dataLoaded = false;
+let editingTeacherId = null; // id del maestro en edición (vista Maestros)
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
 
 // ---------------- Utilidades ----------------
@@ -465,7 +466,7 @@ function viewTeachers() {
     const trials = allRecords('trialClasses').filter((x) => String(x.teacher_id) === String(t.id));
     const confirmed = trials.filter((x) => x.status === 'confirmed').length;
     return `<tr><td>${esc(t.full_name)}</td><td>${esc(u ? u.username : '-')}</td><td>${esc(t.specialty || '-')}</td><td>${modalityBadge(t)}</td><td>${esc(t.phone || '-')}</td><td>${nStudents}</td><td>${confirmed} / ${trials.length}</td>
-      <td><button class="btn btn-sm btn-danger" onclick="EMA.deleteTeacher(${t.id})">Eliminar</button></td></tr>`;
+      <td><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editTeacher(${t.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteTeacher(${t.id})">Eliminar</button></td></tr>`;
   }).join('') || '<tr><td colspan="8" class="text-center text-muted">Sin maestros</td></tr>';
   const specialties = allRecords('specialties').sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   const specOpts = specialties.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
@@ -473,6 +474,24 @@ function viewTeachers() {
     ? `<select name="specialty" class="form-select" required><option value="">Especialidad (etiqueta)</option>${specOpts}</select>`
     : `<select name="specialty" class="form-select" required><option value="">Crea primero una etiqueta abajo</option></select>`;
   const specTags = specialties.map((s) => `<span class="badge bg-secondary me-1 mb-1">${esc(s.name)} <a href="#" class="text-white text-decoration-none" onclick="EMA.deleteSpecialty(${s.id});return false;" title="Eliminar etiqueta">&times;</a></span>`).join('') || '<span class="text-muted small">Sin etiquetas todavía.</span>';
+  // Tarjeta de edición de un maestro ya creado (nombre, especialidad por etiqueta, modalidad, teléfono, correo). El usuario no se cambia: es su cuenta de acceso.
+  const editing = editingTeacherId ? getById('teachers', editingTeacherId) : null;
+  const editSpecOpts = !editing ? '' : (specialties.length
+    ? specialties.map((s) => `<option value="${esc(s.name)}"${s.name === editing.specialty ? ' selected' : ''}>${esc(s.name)}</option>`).join('')
+    : `<option value="${esc(editing.specialty || '')}" selected>${esc(editing.specialty || 'Sin especialidad')}</option>`);
+  const editMod = editing ? modalityOf(editing) : 'presencial';
+  const editCard = editing ? `<div class="card p-3 mb-4 border-primary"><h5>Editar maestro: ${esc(editing.full_name)}</h5>
+    <form class="row g-2" onsubmit="return EMA.updateTeacher(event)">
+      <input type="hidden" name="id" value="${editing.id}">
+      <div class="col-md-3"><input name="full_name" class="form-control" placeholder="Nombre completo" value="${esc(editing.full_name)}" required></div>
+      <div class="col-md-2"><input class="form-control" value="${esc((getById('users', editing.user_id) || {}).username || '-')}" disabled><div class="text-muted small">El usuario no se cambia.</div></div>
+      <div class="col-md-2"><select name="specialty" class="form-select" required>${editSpecOpts}</select></div>
+      <div class="col-md-2"><select name="modality" class="form-select" required><option value="presencial"${editMod === 'presencial' ? ' selected' : ''}>Presencial</option><option value="en_linea"${editMod === 'en_linea' ? ' selected' : ''}>En línea</option><option value="ambos"${editMod === 'ambos' ? ' selected' : ''}>Ambos</option></select></div>
+      <div class="col-md-2"><input name="phone" class="form-control" placeholder="Teléfono" value="${esc(editing.phone || '')}"></div>
+      <div class="col-md-2"><input name="email" type="email" class="form-control" placeholder="Correo" value="${esc(editing.email || '')}"></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Guardar cambios</button></div>
+      <div class="col-md-2"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditTeacher()">Cancelar</button></div>
+    </form></div>` : '';
   return `<h2 class="mb-3">Maestros</h2>
   <div class="card p-3 mb-4"><h5>Especialidades (etiquetas)</h5>
     <p class="text-muted small mb-2">Solo el director o el administrador crean las etiquetas. Al crear un maestro se elige una de aquí, no se escribe a mano.</p>
@@ -494,6 +513,7 @@ function viewTeachers() {
       <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
       <div class="col-12"><input name="email" type="email" class="form-control" placeholder="Correo real (opcional — sin él, la recuperación de contraseña por correo no funcionará)"></div>
     </form></div>
+  ${editCard}
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Nombre</th><th>Usuario</th><th>Especialidad</th><th>Modalidad</th><th>Teléfono</th><th>Alumnos</th><th>Clases muestra</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
   <p class="text-muted small">Al eliminar un maestro se borran sus registros en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication), porque desde el navegador no se puede borrar la cuenta de otro usuario.</p>`;
 }
@@ -744,6 +764,28 @@ async function doCreateTeacher(e) {
   } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
+// Editar un maestro ya creado: solo se cambian nombre, especialidad (etiqueta), modalidad, teléfono y correo. El usuario y la contraseña no se tocan aquí.
+function startEditTeacher(id) { editingTeacherId = id; render(); }
+function cancelEditTeacher() { editingTeacherId = null; render(); }
+async function doUpdateTeacher(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const id = Number(f.get('id'));
+  const teacher = getById('teachers', id);
+  if (!teacher) { flash('Maestro no encontrado.', 'danger'); return false; }
+  const fullName = String(f.get('full_name') || '').trim();
+  if (!fullName) { flash('El nombre completo es obligatorio.', 'danger'); return false; }
+  const specName = String(f.get('specialty') || '').trim();
+  if (!specName) { flash('Elige una especialidad de las etiquetas creadas.', 'danger'); return false; }
+  if (allRecords('specialties').length && !allRecords('specialties').some((s) => s.name === specName)) { flash('Esa especialidad no es una etiqueta creada por el director o el administrador.', 'danger'); return false; }
+  const modality = ['presencial', 'en_linea', 'ambos'].includes(f.get('modality')) ? f.get('modality') : 'presencial';
+  try {
+    editingTeacherId = null;
+    await updateRecord('teachers', id, { full_name: fullName, phone: String(f.get('phone') || '').trim(), email: String(f.get('email') || '').trim(), specialty: specName, modality });
+    flash('Maestro actualizado.', 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
 async function doCreateSpecialty(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -974,7 +1016,7 @@ const VIEWS = {
 };
 window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
-  createTeacher: doCreateTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
+  createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
