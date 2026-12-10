@@ -44,11 +44,14 @@ const MODALITY_BADGE_CLASS = { presencial: 'bg-primary', en_linea: 'bg-success',
 const modalityOf = (t) => ['presencial', 'en_linea', 'ambos'].includes(t && t.modality) ? t.modality : 'presencial';
 const modalityBadge = (t) => { const m = modalityOf(t); return `<span class="badge ${MODALITY_BADGE_CLASS[m]}">${MODALITY_LABELS[m]}</span>`; };
 // Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
-const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties'];
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos'];
 const SCHEMAS = {
   users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
   teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'modality', 'created_at'],
   specialties: ['id', 'name', 'created_by', 'created_at'],
+  cursos: ['id', 'title', 'specialty', 'teacher_id', 'description', 'created_by', 'created_at'],
+  modulos: ['id', 'curso_id', 'title', 'created_at'],
+  capitulos: ['id', 'modulo_id', 'curso_id', 'title', 'drive_url', 'drive_file_id', 'created_at'],
   students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
   teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
   schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
@@ -70,6 +73,8 @@ let profile = null;         // registro en /ema/users (o null si no tiene perfil
 let data = {};              // colecciones RTDB en memoria (escucha en vivo)
 let dataLoaded = false;
 let editingTeacherId = null; // id del maestro en edición (vista Maestros)
+let selectedCourseId = null; // curso abierto en la vista Cursos
+let selectedChapterId = null; // capítulo en reproducción en la vista Cursos
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
 
 // ---------------- Utilidades ----------------
@@ -232,7 +237,7 @@ function isDirector() { return profile && (profile.role === 'director' || profil
 // ---------------- Router ----------------
 const ROUTES = {
   '': 'directorOrMine', login: 'login', forgot: 'forgot', setup: 'setup', account: 'account',
-  director: 'director', teachers: 'teachers', students: 'students', schedules: 'schedules',
+  director: 'director', teachers: 'teachers', courses: 'courses', students: 'students', schedules: 'schedules',
   trials: 'trials', requests: 'requests', users: 'users',
   teacher: 'teacher', student: 'student'
 };
@@ -284,9 +289,9 @@ function renderNav() {
   const item = (href, label) => `<li class="nav-item"><a class="nav-link" href="${href}">${label}</a></li>`;
   let html = '';
   if (fbUser && profile) {
-    if (isDirector()) html = item('#/director', 'Dashboard') + item('#/teachers', 'Maestros') + item('#/students', 'Alumnos') + item('#/schedules', 'Horarios') + item('#/trials', 'Clases muestra') + item('#/requests', 'Solicitudes') + item('#/users', 'Usuarios');
-    else if (profile.role === 'teacher') html = item('#/teacher', 'Mi panel');
-    else if (profile.role === 'student') html = item('#/student', 'Mi panel');
+    if (isDirector()) html = item('#/director', 'Dashboard') + item('#/teachers', 'Maestros') + item('#/courses', 'Cursos') + item('#/students', 'Alumnos') + item('#/schedules', 'Horarios') + item('#/trials', 'Clases muestra') + item('#/requests', 'Solicitudes') + item('#/users', 'Usuarios');
+    else if (profile.role === 'teacher') html = item('#/teacher', 'Mi panel') + item('#/courses', 'Cursos');
+    else if (profile.role === 'student') html = item('#/student', 'Mi panel') + item('#/courses', 'Cursos');
   }
   links.innerHTML = html;
   user.innerHTML = (fbUser && profile)
@@ -454,7 +459,7 @@ function viewDirector() {
   const card = (label, n, href) => `<div class="col-md-4"><div class="card p-3 text-center"><h5>${label}</h5><p class="display-6">${n}</p><a href="${href}" class="btn btn-sm btn-outline-primary">Gestionar</a></div></div>`;
   return `<div class="hero-banner"><h1>EMA - Ekiwa Music Academy</h1><p class="text-muted mb-0">Panel del director</p></div>
   <h2 class="mb-3">Panel del director</h2>
-  <div class="row g-3 mb-4">${card('Maestros', teachers.length, '#/teachers')}${card('Alumnos', students.length, '#/students')}${card('Horarios', schedules.length, '#/schedules')}</div>
+  <div class="row g-3 mb-4">${card('Maestros', teachers.length, '#/teachers')}${card('Cursos', allRecords('cursos').length, '#/courses')}${card('Alumnos', students.length, '#/students')}${card('Horarios', schedules.length, '#/schedules')}</div>
   <h4>Próximos horarios</h4>
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Maestro</th><th>Alumno/Grupo</th><th>Sala</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -517,6 +522,91 @@ function viewTeachers() {
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Nombre</th><th>Usuario</th><th>Especialidad</th><th>Modalidad</th><th>Teléfono</th><th>Alumnos</th><th>Clases muestra</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
   <p class="text-muted small">Al eliminar un maestro se borran sus registros en la base; su cuenta de Firebase Auth debe eliminarse además en la consola de Firebase (Authentication), porque desde el navegador no se puede borrar la cuenta de otro usuario.</p>`;
 }
+// ---------------- Vista: cursos en línea ----------------
+// Video por capítulo: enlace de Google Drive. El archivo debe estar compartido
+// con enlace ("Cualquier persona con el enlace puede ver") y con la descarga
+// desactivada en Drive (Compartir > engranaje > desmarcar descargar, imprimir
+// y copiar); así el reproductor incrustado (/preview) lo reproduce sin botón
+// de descarga. No es un DRM: una grabación de pantalla siempre es posible.
+function driveFileIdFromUrl(url) {
+  const m = String(url || '').match(/(?:\/d\/|id=)([a-zA-Z0-9_-]{10,})/);
+  return m ? m[1] : '';
+}
+const drivePreviewUrl = (id) => `https://drive.google.com/file/d/${id}/preview`;
+const onlineTeachers = () => allRecords('teachers').filter((t) => ['en_linea', 'ambos'].includes(modalityOf(t)));
+
+function viewCourses() {
+  const courses = allRecords('cursos');
+  const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
+  const canCreate = isDirector();
+  const visible = isDirector() ? courses : (myTeacher ? courses.filter((c) => String(c.teacher_id) === String(myTeacher.id)) : courses);
+  const specialties = allRecords('specialties').sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const teachers = onlineTeachers();
+  const specOpts = specialties.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+  const teacherOpts = teachers.map((t) => `<option value="${t.id}">${esc(t.full_name)} — ${MODALITY_LABELS[modalityOf(t)]}</option>`).join('');
+  const createCard = canCreate ? `<div class="card p-3 mb-4"><h5>Nuevo curso</h5>
+    <p class="text-muted small mb-2">El curso es en línea: solo se puede asignar un maestro con modalidad En línea o Ambos. La especialidad se elige de las etiquetas.</p>
+    <form class="row g-2" onsubmit="return EMA.createCourse(event)">
+      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del curso, ej. Batería desde cero" required></div>
+      <div class="col-md-3"><select name="specialty" class="form-select" required><option value="">Especialidad (etiqueta)</option>${specOpts}</select></div>
+      <div class="col-md-3"><select name="teacher_id" class="form-select" required><option value="">Maestro (en línea o ambos)</option>${teacherOpts}</select></div>
+      <div class="col-12"><input name="description" class="form-control" placeholder="Descripción corta (opcional)"></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear curso</button></div>
+    </form>
+    ${!teachers.length ? '<div class="alert alert-warning mt-2 mb-0">No hay maestros con modalidad En línea o Ambos. Cambia la modalidad de un maestro en Maestros para poder asignarlo.</div>' : ''}
+    ${!specialties.length ? '<div class="alert alert-warning mt-2 mb-0">No hay etiquetas de especialidad todavía. Créalas en Maestros.</div>' : ''}
+  </div>` : '';
+  const list = visible.map((c) => {
+    const t = getById('teachers', c.teacher_id);
+    const nMod = allRecords('modulos').filter((m) => String(m.curso_id) === String(c.id)).length;
+    const nChap = allRecords('capitulos').filter((x) => String(x.curso_id) === String(c.id)).length;
+    return `<tr><td>${esc(c.title)}</td><td>${esc(c.specialty || '-')}</td><td>${esc(t ? t.full_name : '-')} ${t ? modalityBadge(t) : ''}</td><td>${nMod} módulos · ${nChap} capítulos</td>
+      <td><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectCourse(${c.id})">Ver</button>${canCreate ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteCourse(${c.id})">Eliminar</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin cursos todavía.</td></tr>';
+  const detail = selectedCourseId ? courseDetail(getById('cursos', selectedCourseId)) : '';
+  return `<h2 class="mb-3">Cursos en línea</h2>${createCard}
+  <div class="table-responsive mb-4"><table class="table table-striped"><thead><tr><th>Curso</th><th>Especialidad</th><th>Maestro</th><th>Contenido</th><th></th></tr></thead><tbody>${list}</tbody></table></div>
+  ${detail}`;
+}
+
+function courseDetail(course) {
+  if (!course) { selectedCourseId = null; return ''; }
+  const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
+  const canEdit = isDirector() || (myTeacher && String(course.teacher_id) === String(myTeacher.id));
+  const t = getById('teachers', course.teacher_id);
+  const modules = allRecords('modulos').filter((m) => String(m.curso_id) === String(course.id));
+  const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
+  const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
+  const player = selected ? `<div class="card p-3 mb-4"><h5>${esc(selected.title)}</h5>
+    <div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <p class="text-muted small mt-2 mb-0">Video en Google Drive, solo vista previa: la descarga está desactivada por el dueño del archivo.</p></div>` : '';
+  const moduleCards = modules.map((m) => {
+    const chaps = chaptersOf(m.id);
+    const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
+      <span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectChapter(${x.id})">Ver</button>${canEdit ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteChapter(${x.id})">Eliminar</button>` : ''}</span></li>`).join('') || '<li class="list-group-item text-muted">Sin capítulos todavía.</li>';
+    const chapForm = canEdit ? `<form class="row g-2 mt-2" onsubmit="return EMA.createChapter(event)">
+      <input type="hidden" name="modulo_id" value="${m.id}"><input type="hidden" name="curso_id" value="${course.id}">
+      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del capítulo" required></div>
+      <div class="col-md-6"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" required></div>
+      <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Agregar capítulo</button></div>
+    </form>` : '';
+    return `<div class="card p-3 mb-3"><div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Módulo: ${esc(m.title)}</h5>${canEdit ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteModule(${m.id})">Eliminar módulo</button>` : ''}</div>
+      <ul class="list-group mt-2">${chapRows}</ul>${chapForm}</div>`;
+  }).join('') || '<p class="text-muted">Sin módulos todavía.</p>';
+  const moduleForm = canEdit ? `<div class="card p-3 mb-4"><h5>Nuevo módulo</h5>
+    <form class="row g-2" onsubmit="return EMA.createModule(event)">
+      <input type="hidden" name="curso_id" value="${course.id}">
+      <div class="col-md-6"><input name="title" class="form-control" placeholder="Título del módulo, ej. Ritmos básicos" required></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear módulo</button></div>
+    </form></div>` : '';
+  return `<div class="card p-3 mb-4 border-primary"><div class="d-flex justify-content-between align-items-start"><div><h4>${esc(course.title)}</h4>
+    <p class="text-muted mb-1">${esc(course.specialty || '')} · Maestro: ${esc(t ? t.full_name : '-')} ${t ? modalityBadge(t) : ''}</p>
+    <p class="mb-0">${esc(course.description || '')}</p></div>
+    <button class="btn btn-outline-secondary btn-sm" onclick="EMA.selectCourse(null)">Cerrar</button></div></div>
+  ${player}${moduleForm}${moduleCards}
+  <p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y desactiva la descarga (Compartir → engranaje → desmarcar descargar, imprimir y copiar). Luego pega el enlace aquí como capítulo.</p>`;
+}
+
 function viewStudents() {
   const students = allRecords('students'), teachers = allRecords('teachers');
   const counts = { pending: 0, declared: 0, paid: 0 };
@@ -806,6 +896,75 @@ async function doDeleteSpecialty(id) {
   if (!confirm('¿Eliminar esta etiqueta? Los maestros que la tengan conservan su especialidad como texto, pero ya no se podrá elegir al crear maestros nuevos.')) return;
   try { await deleteRecord('specialties', id); flash('Etiqueta eliminada.', 'info'); } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
+// Acciones de cursos en línea
+async function doCreateCourse(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const title = String(f.get('title') || '').trim();
+  const specName = String(f.get('specialty') || '').trim();
+  const teacherId = Number(f.get('teacher_id'));
+  const teacher = getById('teachers', teacherId);
+  if (!title) { flash('Escribe el título del curso.', 'danger'); return false; }
+  if (!specName || !allRecords('specialties').some((s) => s.name === specName)) { flash('Elige una especialidad de las etiquetas creadas.', 'danger'); return false; }
+  if (!teacher) { flash('Elige un maestro.', 'danger'); return false; }
+  if (!['en_linea', 'ambos'].includes(modalityOf(teacher))) { flash('Ese maestro es solo presencial. Solo se puede asignar un maestro en línea o ambos.', 'danger'); return false; }
+  try {
+    const id = await appendRecord('cursos', { title, specialty: specName, teacher_id: teacherId, description: String(f.get('description') || '').trim(), created_by: profile ? profile.username : '', created_at: nowIso() });
+    selectedCourseId = id; selectedChapterId = null;
+    flash('Curso creado. Ahora agrega módulos y capítulos.', 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteCourse(id) {
+  if (!confirm('¿Eliminar este curso con todos sus módulos y capítulos?')) return;
+  try {
+    for (const x of allRecords('capitulos').filter((c) => String(c.curso_id) === String(id))) await deleteRecord('capitulos', x.id);
+    for (const m of allRecords('modulos').filter((m) => String(m.curso_id) === String(id))) await deleteRecord('modulos', m.id);
+    await deleteRecord('cursos', id);
+    if (selectedCourseId === id) { selectedCourseId = null; selectedChapterId = null; }
+    flash('Curso eliminado.', 'info');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+function selectCourse(id) { selectedCourseId = id ? Number(id) : null; selectedChapterId = null; render(); }
+function selectChapter(id) { selectedChapterId = id ? Number(id) : null; render(); }
+async function doCreateModule(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const title = String(f.get('title') || '').trim();
+  const cursoId = Number(f.get('curso_id'));
+  if (!title || !getById('cursos', cursoId)) { flash('Escribe el título del módulo.', 'danger'); return false; }
+  try { await appendRecord('modulos', { curso_id: cursoId, title, created_at: nowIso() }); flash('Módulo creado.', 'success'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteModule(id) {
+  if (!confirm('¿Eliminar este módulo con todos sus capítulos?')) return;
+  try {
+    for (const x of allRecords('capitulos').filter((c) => String(c.modulo_id) === String(id))) await deleteRecord('capitulos', x.id);
+    await deleteRecord('modulos', id);
+    if (selectedChapterId && !getById('capitulos', selectedChapterId)) selectedChapterId = null;
+    flash('Módulo eliminado.', 'info');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+async function doCreateChapter(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const title = String(f.get('title') || '').trim();
+  const driveUrl = String(f.get('drive_url') || '').trim();
+  const fileId = driveFileIdFromUrl(driveUrl);
+  if (!title) { flash('Escribe el título del capítulo.', 'danger'); return false; }
+  if (!fileId) { flash('Pega un enlace válido de Google Drive (drive.google.com/file/d/...).', 'danger'); return false; }
+  try {
+    await appendRecord('capitulos', { modulo_id: Number(f.get('modulo_id')), curso_id: Number(f.get('curso_id')), title, drive_url: driveUrl, drive_file_id: fileId, created_at: nowIso() });
+    flash('Capítulo agregado. El video se reproduce en el reproductor de Drive.', 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteChapter(id) {
+  if (!confirm('¿Eliminar este capítulo?')) return;
+  try { await deleteRecord('capitulos', id); if (selectedChapterId === id) selectedChapterId = null; flash('Capítulo eliminado.', 'info'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
 async function doCreateAdminUser(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -1010,13 +1169,14 @@ async function doUnassign(teacherId, studentId) {
 // ---------------- Mapa de vistas y arranque ----------------
 const VIEWS = {
   login: () => viewLogin(false), forgot: viewForgot, setup: viewSetup, account: viewAccount,
-  director: viewDirector, teachers: viewTeachers, students: viewStudents, schedules: viewSchedules,
+  director: viewDirector, teachers: viewTeachers, courses: viewCourses, students: viewStudents, schedules: viewSchedules,
   trials: viewTrials, requests: viewRequests, users: viewUsers,
   teacher: viewTeacher, student: viewStudent
 };
 window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
+  createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
