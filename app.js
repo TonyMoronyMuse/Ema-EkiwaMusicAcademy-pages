@@ -76,7 +76,15 @@ let dataLoaded = false;
 let editingTeacherId = null; // id del maestro en edición (vista Maestros)
 let selectedCourseId = null; // curso abierto en la vista Cursos
 let selectedChapterId = null; // capítulo en reproducción en la vista Cursos
-let assigningStudentId = null; // alumno al que se le asignan cursos (vista Alumnos)
+let profileStudentId = null; // alumno con el perfil abierto (vista Alumnos)
+// Usuario de acceso a partir del nombre del alumno: sin espacios ni acentos, en minúsculas. Si ya existe, se agrega un número.
+function usernameFromName(name) {
+  let base = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!base) base = 'alumno';
+  let uname = base, n = 2;
+  while (allRecords('users').some((u) => u.username === uname)) { uname = base + n; n++; }
+  return uname;
+}
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
 
 // ---------------- Utilidades ----------------
@@ -631,38 +639,44 @@ function viewStudents() {
       ? `<button class="btn btn-sm btn-outline-primary" onclick="EMA.markPayment(${s.id}, 'pending')">Marcar pendiente</button>`
       : `<button class="btn btn-sm btn-success" onclick="EMA.markPayment(${s.id}, 'paid')">Marcar pagado</button>`;
     const nCourses = allRecords('inscripciones').filter((i) => String(i.student_id) === String(s.id)).length;
-    return `<tr><td>${esc(s.full_name)}</td><td>${esc(s.parent_name || '-')}</td><td>${esc(s.parent_phone || s.phone || '-')}</td><td>${teacherBadges}</td>
+    return `<tr><td><a href="#" onclick="EMA.openStudentProfile(${s.id});return false;">${esc(s.full_name)}</a></td><td>${esc(s.parent_name || '-')}</td><td>${esc(s.parent_phone || s.phone || '-')}</td><td>${teacherBadges}</td>
       <td>${statusBadge(pay.status)}</td>
       <td class="d-flex flex-wrap gap-1">${markBtn}<button class="btn btn-sm btn-outline-primary" onclick="EMA.assignCourses(${s.id})">Cursos (${nCourses})</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteStudent(${s.id})">Eliminar</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="text-center text-muted">Sin alumnos</td></tr>';
   const tOpts = teachers.map((t) => `<option value="${t.id}">${esc(t.full_name)}</option>`).join('');
   const sOpts = students.map((s) => `<option value="${s.id}">${esc(s.full_name)}</option>`).join('');
   const dayOpts = DAYS.map((d) => `<option value="${d}">${d}</option>`).join('');
-  // Tarjeta para asignar cursos a un alumno que los contrata. Sin cuenta de acceso no se puede asignar: el alumno no entraría a verlos.
-  const assigning = assigningStudentId ? getById('students', assigningStudentId) : null;
-  const assignCard = assigning ? (() => {
-    const account = allRecords('users').find((u) => String(u.student_id) === String(assigning.id));
-    const assigned = allRecords('inscripciones').filter((i) => String(i.student_id) === String(assigning.id));
+  // Perfil del alumno: sus datos, su cuenta, sus maestros, su pago del mes y sus cursos asignados.
+  const profiling = profileStudentId ? getById('students', profileStudentId) : null;
+  const profileCard = profiling ? (() => {
+    const account = allRecords('users').find((u) => String(u.student_id) === String(profiling.id));
+    const pay = byStudent[String(profiling.id)];
+    const teacherBadges = studentTeachers(profiling.id).map((t) => `<span class="badge bg-secondary">${esc(t.full_name)}</span>`).join(' ') || '-';
+    const assigned = allRecords('inscripciones').filter((i) => String(i.student_id) === String(profiling.id));
     const assignedIds = new Set(assigned.map((i) => String(i.curso_id)));
     const available = allRecords('cursos').filter((c) => !assignedIds.has(String(c.id)));
     const assignedRows = assigned.map((i) => {
       const c = getById('cursos', i.curso_id);
-      return `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(c ? c.title : '(curso eliminado)')} <span class="text-muted small">${esc(c ? (c.specialty || '') : '')}</span><button class="btn btn-sm btn-danger" onclick="EMA.unassignCourse(${i.id})">Quitar</button></li>`;
+      return `<li class="list-group-item d-flex justify-content-between align-items-center"><span>${esc(c ? c.title : '(curso eliminado)')} <span class="text-muted small">${esc(c ? (c.specialty || '') : '')}</span></span><span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.openCourse(${c ? c.id : 0})">Ver curso</button><button class="btn btn-sm btn-danger" onclick="EMA.unassignCourse(${i.id})">Quitar</button></span></li>`;
     }).join('') || '<li class="list-group-item text-muted">Sin cursos asignados todavía.</li>';
     const assignForm = !account
       ? '<div class="alert alert-warning mb-0">Este alumno no tiene cuenta todavía. Crea su acceso en "Crear acceso de alumno" (abajo) y luego podrás asignarle cursos; sin cuenta no puede entrar a verlos.</div>'
       : (available.length ? `<form class="row g-2 mt-2" onsubmit="return EMA.assignCourse(event)">
-          <input type="hidden" name="student_id" value="${assigning.id}">
+          <input type="hidden" name="student_id" value="${profiling.id}">
           <div class="col-md-6"><select name="curso_id" class="form-select" required><option value="">Curso a asignar</option>${available.map((c) => `<option value="${c.id}">${esc(c.title)} — ${esc(c.specialty || '')}</option>`).join('')}</select></div>
           <div class="col-md-2"><button class="btn btn-success w-100" type="submit">Asignar curso</button></div>
         </form>` : '<p class="text-muted mt-2 mb-0">Ya tiene todos los cursos asignados, o no hay cursos creados.</p>');
-    return `<div class="card p-3 mb-4 border-primary"><div class="d-flex justify-content-between align-items-start"><div><h5>Cursos de ${esc(assigning.full_name)}</h5>
-      <p class="text-muted small mb-2">${account ? `Cuenta: ${esc(account.username)} — ya puede entrar a sus cursos.` : 'Sin cuenta de acceso.'}</p></div>
-      <button class="btn btn-outline-secondary btn-sm" onclick="EMA.cancelAssignCourses()">Cerrar</button></div>
+    return `<div class="card p-3 mb-4 border-primary"><div class="d-flex justify-content-between align-items-start"><div><h4>${esc(profiling.full_name)}</h4>
+      <p class="text-muted mb-1">${account ? `Cuenta: ${esc(account.username)} — ya puede entrar a sus cursos.` : 'Sin cuenta de acceso.'}</p>
+      <p class="mb-1">Padre/Madre: ${esc(profiling.parent_name || '-')} · Tel.: ${esc(profiling.parent_phone || profiling.phone || '-')}</p>
+      <p class="mb-1">Maestros: ${teacherBadges}</p>
+      <p class="mb-0">Pago del mes (${esc(periodLabel(payPeriod))}): ${pay ? statusBadge(pay.status) : '-'}</p></div>
+      <button class="btn btn-outline-secondary btn-sm" onclick="EMA.closeStudentProfile()">Cerrar</button></div>
+      <h5 class="mt-3">Cursos asignados</h5>
       <ul class="list-group">${assignedRows}</ul>${assignForm}</div>`;
   })() : '';
   return `<h2 class="mb-3">Alumnos</h2>
-  ${assignCard}
+  ${profileCard}
   <div class="card p-3 mb-4"><h5>Nuevo alumno</h5>
     <form class="row g-2" onsubmit="return EMA.createStudent(event)">
       <div class="col-md-4"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
@@ -672,6 +686,12 @@ function viewStudents() {
       <div class="col-md-3"><select name="day_of_week" class="form-select"><option value="">Día (opcional)</option>${dayOpts}</select></div>
       <div class="col-md-3"><input name="start_time" type="time" class="form-control"></div>
       <div class="col-md-3"><input name="end_time" type="time" class="form-control"></div>
+      <div class="col-12"><label class="form-check-label"><input type="checkbox" name="create_access" class="form-check-input" onchange="document.getElementById('newStudentAccess').style.display = this.checked ? 'flex' : 'none'"> Crear acceso para este alumno</label>
+        <span class="text-muted small">El usuario será el nombre del alumno (sin espacios ni acentos) y podrá entrar a sus cursos asignados.</span></div>
+      <div class="col-12 row g-2" id="newStudentAccess" style="display:none">
+        <div class="col-md-3"><input name="access_password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6"></div>
+        <div class="col-md-3"><input name="access_confirm" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6"></div>
+      </div>
       <div class="col-12 col-md-3"><button class="btn btn-primary w-100" type="submit">Crear</button></div>
     </form></div>
   <h5>Asignar alumno a maestro</h5>
@@ -995,9 +1015,10 @@ async function doDeleteChapter(id) {
   try { await deleteRecord('capitulos', id); if (selectedChapterId === id) selectedChapterId = null; flash('Capítulo eliminado.', 'info'); }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
-// Asignar cursos a un alumno que los contrata (vista Alumnos). Sin cuenta no se asigna.
-function startAssignCourses(id) { assigningStudentId = id; render(); }
-function cancelAssignCourses() { assigningStudentId = null; render(); }
+// Perfil del alumno (vista Alumnos) y asignación de cursos. Sin cuenta no se asigna.
+function openStudentProfile(id) { profileStudentId = id; render(); }
+function closeStudentProfile() { profileStudentId = null; render(); }
+function openCourse(id) { selectedCourseId = id ? Number(id) : null; selectedChapterId = null; location.hash = '#/courses'; render(); }
 async function doAssignCourse(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -1069,6 +1090,18 @@ async function doCreateStudent(e) {
           start_time: start, end_time: end, room: '', notes: '', created_at: nowIso()
         });
       }
+    }
+    if (f.get('create_access')) {
+      const pw = String(f.get('access_password') || ''), pw2 = String(f.get('access_confirm') || '');
+      if (pw.length < 6) { flash('Alumno creado, pero la contraseña del acceso debe tener al menos 6 caracteres. Crea el acceso en "Crear acceso de alumno".', 'warning'); return false; }
+      if (pw !== pw2) { flash('Alumno creado, pero las contraseñas del acceso no coinciden. Crea el acceso en "Crear acceso de alumno".', 'warning'); return false; }
+      try {
+        const uname = usernameFromName(fullName);
+        const { id: uid } = await createUserWithProfile({ username: uname, password: pw, role: 'student', email: '', studentId: sid });
+        await updateRecord('students', sid, { user_id: uid });
+        flash(`Alumno creado con acceso. Usuario: ${uname}`, 'success');
+      } catch (err) { flash('Alumno creado, pero no se pudo crear el acceso: ' + (err.message || fbErrorMessage(err)), 'danger'); }
+      return false;
     }
     flash('Alumno creado.', 'success');
   } catch (err) { flash(fbErrorMessage(err), 'danger'); }
@@ -1232,7 +1265,7 @@ window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
-  assignCourses: startAssignCourses, cancelAssignCourses, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse,
+  assignCourses: openStudentProfile, openStudentProfile, closeStudentProfile, cancelAssignCourses: closeStudentProfile, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse, openCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
