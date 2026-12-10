@@ -660,7 +660,13 @@ function viewStudents() {
       return `<li class="list-group-item d-flex justify-content-between align-items-center"><span>${esc(c ? c.title : '(curso eliminado)')} <span class="text-muted small">${esc(c ? (c.specialty || '') : '')}</span></span><span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.openCourse(${c ? c.id : 0})">Ver curso</button><button class="btn btn-sm btn-danger" onclick="EMA.unassignCourse(${i.id})">Quitar</button></span></li>`;
     }).join('') || '<li class="list-group-item text-muted">Sin cursos asignados todavía.</li>';
     const assignForm = !account
-      ? '<div class="alert alert-warning mb-0">Este alumno no tiene cuenta todavía. Crea su acceso en "Crear acceso de alumno" (abajo) y luego podrás asignarle cursos; sin cuenta no puede entrar a verlos.</div>'
+      ? `<form class="row g-2 mt-2" onsubmit="return EMA.createStudentAccess(event)">
+          <input type="hidden" name="student_id" value="${profiling.id}">
+          <div class="col-12"><span class="text-muted small">Este alumno no tiene cuenta todavía. Su usuario será su nombre (${esc(usernameFromName(profiling.full_name))}); ponle una contraseña para que pueda entrar a sus cursos:</span></div>
+          <div class="col-md-3"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
+          <div class="col-md-3"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
+          <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear acceso</button></div>
+        </form>`
       : (available.length ? `<form class="row g-2 mt-2" onsubmit="return EMA.assignCourse(event)">
           <input type="hidden" name="student_id" value="${profiling.id}">
           <div class="col-md-6"><select name="curso_id" class="form-select" required><option value="">Curso a asignar</option>${available.map((c) => `<option value="${c.id}">${esc(c.title)} — ${esc(c.specialty || '')}</option>`).join('')}</select></div>
@@ -700,15 +706,6 @@ function viewStudents() {
     <div class="col-md-5"><select name="student_id" class="form-select" required><option value="">Alumno</option>${sOpts}</select></div>
     <div class="col-md-2"><button class="btn btn-success w-100" type="submit">Asignar</button></div>
   </form>
-  <div class="card p-3 mb-4"><h5>Crear acceso de alumno</h5>
-    <p class="text-muted small mb-2">Añadido de la versión B: en el Flask original los alumnos no tenían login. Aquí el director puede crearles usuario y contraseña para que vean su panel.</p>
-    <form class="row g-2" onsubmit="return EMA.createStudentAccess(event)">
-      <div class="col-md-4"><select name="student_id" class="form-select" required><option value="">Alumno</option>${sOpts}</select></div>
-      <div class="col-md-3"><input name="username" class="form-control" placeholder="Usuario" required></div>
-      <div class="col-md-3"><input name="password" type="password" class="form-control" placeholder="Contraseña (mín. 6)" minlength="6" required></div>
-      <div class="col-md-3"><input name="confirm_password" type="password" class="form-control" placeholder="Repetir contraseña" minlength="6" required></div>
-      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear acceso</button></div>
-    </form></div>
   <h5 class="mt-4">Pagos del mes</h5>
   <div class="card p-3 mb-3">
     <form class="row g-2 align-items-end" onsubmit="return EMA.setPeriod(event)">
@@ -1063,9 +1060,10 @@ async function doCreateStudentAccess(e) {
     const student = getById('students', studentId);
     if (!student) throw new Error('Alumno no encontrado.');
     if (student.user_id) throw new Error('Ese alumno ya tiene acceso creado.');
-    const { id: uid } = await createUserWithProfile({ username: f.get('username'), password: f.get('password'), role: 'student', email: '', studentId });
+    const uname = usernameFromName(student.full_name);
+    const { id: uid } = await createUserWithProfile({ username: uname, password: f.get('password'), role: 'student', email: '', studentId });
     await updateRecord('students', studentId, { user_id: uid });
-    flash(`Acceso creado para ${student.full_name}.`, 'success');
+    flash(`Acceso creado para ${student.full_name}. Usuario: ${uname}`, 'success');
   } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
@@ -1093,8 +1091,8 @@ async function doCreateStudent(e) {
     }
     if (f.get('create_access')) {
       const pw = String(f.get('access_password') || ''), pw2 = String(f.get('access_confirm') || '');
-      if (pw.length < 6) { flash('Alumno creado, pero la contraseña del acceso debe tener al menos 6 caracteres. Crea el acceso en "Crear acceso de alumno".', 'warning'); return false; }
-      if (pw !== pw2) { flash('Alumno creado, pero las contraseñas del acceso no coinciden. Crea el acceso en "Crear acceso de alumno".', 'warning'); return false; }
+      if (pw.length < 6) { flash('Alumno creado, pero la contraseña del acceso debe tener al menos 6 caracteres. Créalo en su perfil, picando su nombre en Alumnos.', 'warning'); return false; }
+      if (pw !== pw2) { flash('Alumno creado, pero las contraseñas del acceso no coinciden. Créalo en su perfil, picando su nombre en Alumnos.', 'warning'); return false; }
       try {
         const uname = usernameFromName(fullName);
         const { id: uid } = await createUserWithProfile({ username: uname, password: pw, role: 'student', email: '', studentId: sid });
