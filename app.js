@@ -665,8 +665,11 @@ function courseDetail(course) {
   const modules = allRecords('modulos').filter((m) => String(m.curso_id) === String(course.id));
   const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
   const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
+  // El reproductor de Drive trae arriba a la derecha el botón de "abrir en Drive", que lleva al archivo original.
+  // No se puede quitar desde el enlace, así que se tapa esa esquina con una capa invisible: el botón ya no se puede picar.
   const player = selected ? `<div class="card p-3 mb-4"><h5>${esc(selected.title)}</h5>
-    <div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <div style="position:relative"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5;" title="Vista previa protegida"></div></div>
     <p class="text-muted small mt-2 mb-0">Video en Google Drive, solo vista previa: la descarga está desactivada por el dueño del archivo.</p></div>` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
