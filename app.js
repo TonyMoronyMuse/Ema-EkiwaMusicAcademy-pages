@@ -668,12 +668,16 @@ function courseDetail(course) {
   const modules = allRecords('modulos').filter((m) => String(m.curso_id) === String(course.id));
   const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
   const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
-  // El reproductor de Drive trae arriba a la derecha el botón de "abrir en Drive", que lleva al archivo original.
-  // No se puede quitar desde el enlace, así que se tapa esa esquina con una capa oscura opaca como la barra del
-  // reproductor: el botón ni se ve ni se puede picar.
-  const player = selected ? `<div class="card p-3 mb-4"><h5>${esc(selected.title)}</h5>
-    <div style="position:relative"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
-    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.92) 65%, rgba(0,0,0,0) 100%);" title="Vista previa protegida"></div></div></div>` : '';
+  // Reproductor personalizado EMA: el video sigue siendo el de Drive (con la descarga desactivada Google solo
+  // deja reproducirlo dentro de su reproductor), pero se viste como reproductor propio: marco redondeado con
+  // sombra y una barra superior con el título del capítulo y EMA, que tapa todo el cromo de Drive — título y
+  // botón de "abrir en Drive" — para que ni se vean ni se puedan picar. Los controles de abajo (play, avance,
+  // pantalla completa) siguen siendo los del reproductor.
+  const player = selected ? `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
+      <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(selected.title)}</span>
+      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+    </div></div></div>` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
     const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
