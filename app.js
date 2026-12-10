@@ -44,7 +44,7 @@ const MODALITY_BADGE_CLASS = { presencial: 'bg-primary', en_linea: 'bg-success',
 const modalityOf = (t) => ['presencial', 'en_linea', 'ambos'].includes(t && t.modality) ? t.modality : 'presencial';
 const modalityBadge = (t) => { const m = modalityOf(t); return `<span class="badge ${MODALITY_BADGE_CLASS[m]}">${MODALITY_LABELS[m]}</span>`; };
 // Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
-const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos', 'inscripciones'];
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos', 'inscripciones', 'logros', 'avances', 'diplomas', 'recitales'];
 const SCHEMAS = {
   users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
   teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'modality', 'created_at'],
@@ -53,6 +53,10 @@ const SCHEMAS = {
   modulos: ['id', 'curso_id', 'title', 'created_at'],
   capitulos: ['id', 'modulo_id', 'curso_id', 'title', 'drive_url', 'drive_file_id', 'created_at'],
   inscripciones: ['id', 'student_id', 'curso_id', 'created_by', 'created_at'],
+  logros: ['id', 'specialty', 'title', 'created_by', 'created_at'],
+  avances: ['id', 'student_id', 'logro_id', 'checked_by', 'checked_at'],
+  diplomas: ['id', 'student_id', 'specialty', 'title', 'date', 'created_by', 'created_at'],
+  recitales: ['id', 'student_id', 'name', 'date', 'created_by', 'created_at'],
   students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
   teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
   schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
@@ -84,6 +88,45 @@ function usernameFromName(name) {
   let uname = base, n = 2;
   while (allRecords('users').some((u) => u.username === uname)) { uname = base + n; n++; }
   return uname;
+}
+// --- Progreso del alumno (2026-12-09, Tony) ---
+// Los logros viven dentro de la etiqueta del instrumento (los crea el director/admin) y el avance se guarda por alumno+logro, SIN maestro: si el alumno cambia de maestro o de instrumento, sus logros palomeados se quedan guardados. Diplomas y recitales son su propio historial, aparte de los logros.
+const logrosOf = (spec) => allRecords('logros').filter((l) => String(l.specialty) === String(spec)).sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+const avanceOf = (studentId, logroId) => allRecords('avances').find((a) => String(a.student_id) === String(studentId) && String(a.logro_id) === String(logroId)) || null;
+// Especialidades con progreso para un alumno: las de sus maestros actuales + las que ya tienen avances guardados (cambio de instrumento o maestro).
+function progressSpecialties(studentId) {
+  const names = new Set(studentTeachers(studentId).map((t) => t.specialty).filter(Boolean));
+  for (const a of allRecords('avances').filter((x) => String(x.student_id) === String(studentId))) {
+    const l = getById('logros', a.logro_id);
+    if (l && l.specialty) names.add(l.specialty);
+  }
+  return [...names];
+}
+// Lista de logros con su estado, agrupada por especialidad. canCheck: el maestro/director los palomea; el alumno solo los ve.
+function progressHtml(studentId, canCheck, onlySpecialty = null) {
+  const specs = progressSpecialties(studentId).filter((n) => !onlySpecialty || n === onlySpecialty);
+  if (!specs.length) return '<p class="text-muted small mb-0">Sin logros definidos para sus instrumentos todavía. El director los crea dentro de cada etiqueta en Maestros.</p>';
+  return specs.map((spec) => {
+    const items = logrosOf(spec);
+    if (!items.length) return '';
+    const done = items.filter((l) => avanceOf(studentId, l.id)).length;
+    const rows = items.map((l) => {
+      const av = avanceOf(studentId, l.id);
+      return `<li class="list-group-item d-flex justify-content-between align-items-center py-1"><label class="form-check-label mb-0"><input type="checkbox" class="form-check-input me-1" ${av ? 'checked' : ''} ${canCheck ? '' : 'disabled'} onchange="EMA.toggleAvance(${studentId}, ${l.id}, this.checked)"> ${esc(l.title)}</label>${av ? `<span class="text-muted small">${esc((av.checked_at || '').slice(0, 10))} · ${esc(av.checked_by || '')}</span>` : ''}</li>`;
+    }).join('');
+    return `<div class="mt-2"><strong>${esc(spec)}</strong> <span class="text-muted small">${done}/${items.length} logros</span><ul class="list-group mt-1">${rows}</ul></div>`;
+  }).join('');
+}
+// Historial de diplomas y recitales de un alumno, aparte de los logros. canManage: el director los registra y los quita.
+function diplomasHtml(studentId, canManage) {
+  const dips = allRecords('diplomas').filter((d) => String(d.student_id) === String(studentId)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const recs = allRecords('recitales').filter((r) => String(r.student_id) === String(studentId)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const specOpts = allRecords('specialties').map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+  const dipRows = dips.map((d) => `<li class="list-group-item d-flex justify-content-between align-items-center py-1"><span>${esc(d.title)} <span class="text-muted small">· ${esc(d.specialty || '')} · ${esc(d.date || '')}</span></span>${canManage ? `<a href="#" class="text-danger text-decoration-none" onclick="EMA.deleteDiploma(${d.id});return false;">&times;</a>` : ''}</li>`).join('') || '<li class="list-group-item text-muted py-1">Sin diplomas todavía.</li>';
+  const recRows = recs.map((r) => `<li class="list-group-item d-flex justify-content-between align-items-center py-1"><span>${esc(r.name)} <span class="text-muted small">· ${esc(r.date || '')}</span></span>${canManage ? `<a href="#" class="text-danger text-decoration-none" onclick="EMA.deleteRecital(${r.id});return false;">&times;</a>` : ''}</li>`).join('') || '<li class="list-group-item text-muted py-1">Sin recitales todavía.</li>';
+  const forms = canManage ? `<form class="row g-2 mt-2" onsubmit="return EMA.createDiploma(event)"><input type="hidden" name="student_id" value="${studentId}"><div class="col-md-4"><select name="specialty" class="form-select">${specOpts}</select></div><div class="col-md-4"><input name="title" class="form-control" placeholder="Diploma, ej. Diploma de Batería" required></div><div class="col-md-2"><input name="date" type="date" class="form-control"></div><div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Registrar diploma</button></div></form>
+  <form class="row g-2 mt-2" onsubmit="return EMA.createRecital(event)"><input type="hidden" name="student_id" value="${studentId}"><div class="col-md-6"><input name="name" class="form-control" placeholder="Recital, ej. Recital de fin de año" required></div><div class="col-md-2"><input name="date" type="date" class="form-control"></div><div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Registrar recital</button></div></form>` : '';
+  return `<div class="mt-2"><strong>Diplomas</strong><ul class="list-group mt-1">${dipRows}</ul></div><div class="mt-2"><strong>Recitales</strong><ul class="list-group mt-1">${recRows}</ul></div>${forms}`;
 }
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
 
@@ -489,6 +532,13 @@ function viewTeachers() {
     ? `<select name="specialty" class="form-select" required><option value="">Especialidad (etiqueta)</option>${specOpts}</select>`
     : `<select name="specialty" class="form-select" required><option value="">Crea primero una etiqueta abajo</option></select>`;
   const specTags = specialties.map((s) => `<span class="badge bg-secondary me-1 mb-1">${esc(s.name)} <a href="#" class="text-white text-decoration-none" onclick="EMA.deleteSpecialty(${s.id});return false;" title="Eliminar etiqueta">&times;</a></span>`).join('') || '<span class="text-muted small">Sin etiquetas todavía.</span>';
+  // Logros por etiqueta: el director/admin los crea aquí dentro; el maestro los palomea por alumno en su perfil.
+  const logrosBlocks = specialties.map((s) => {
+    const items = logrosOf(s.name);
+    return `<div class="mt-2"><strong>${esc(s.name)}</strong> — logros por palomear:
+      <ul class="list-group mt-1 mb-1">${items.map((l) => `<li class="list-group-item d-flex justify-content-between align-items-center py-1">${esc(l.title)}<a href="#" class="text-danger text-decoration-none" onclick="EMA.deleteLogro(${l.id});return false;" title="Eliminar logro">&times;</a></li>`).join('') || '<li class="list-group-item text-muted py-1">Sin logros todavía.</li>'}</ul>
+      <form class="row g-2" onsubmit="return EMA.createLogro(event)"><input type="hidden" name="specialty" value="${esc(s.name)}"><div class="col-md-6"><input name="title" class="form-control" placeholder="Nuevo logro, ej. Tocar el paradiddle" required></div><div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Agregar logro</button></div></form></div>`;
+  }).join('');
   // Tarjeta de edición de un maestro ya creado (nombre, especialidad por etiqueta, modalidad, teléfono, correo). El usuario no se cambia: es su cuenta de acceso.
   const editing = editingTeacherId ? getById('teachers', editingTeacherId) : null;
   const editSpecOpts = !editing ? '' : (specialties.length
@@ -515,7 +565,10 @@ function viewTeachers() {
       <div class="col-md-4"><input name="name" class="form-control" placeholder="Nueva etiqueta, ej. Batería" required></div>
       <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Crear etiqueta</button></div>
       ${!specialties.length ? `<div class="col-md-4"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.seedSpecialties()">Crear etiquetas desde los maestros actuales</button></div>` : ''}
-    </form></div>
+    </form>
+    <h6 class="mt-3">Logros por etiqueta</h6>
+    <p class="text-muted small mb-2">Los logros se crean dentro de cada etiqueta y el maestro los palomea por alumno. Si un alumno cambia de maestro o de instrumento, sus logros palomeados se quedan guardados.</p>
+    ${logrosBlocks}</div>
   <div class="card p-3 mb-4"><h5>Nuevo maestro</h5>
     <form class="row g-2" onsubmit="return EMA.createTeacher(event)">
       <div class="col-md-3"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
@@ -679,7 +732,9 @@ function viewStudents() {
       <p class="mb-0">Pago del mes (${esc(periodLabel(payPeriod))}): ${pay ? statusBadge(pay.status) : '-'}</p></div>
       <button class="btn btn-outline-secondary btn-sm" onclick="EMA.closeStudentProfile()">Cerrar</button></div>
       <h5 class="mt-3">Cursos asignados</h5>
-      <ul class="list-group">${assignedRows}</ul>${assignForm}</div>`;
+      <ul class="list-group">${assignedRows}</ul>${assignForm}
+      <h5 class="mt-3">Progreso</h5>${progressHtml(profiling.id, true)}
+      <h5 class="mt-3">Diplomas y recitales</h5>${diplomasHtml(profiling.id, true)}</div>`;
   })() : '';
   return `<h2 class="mb-3">Alumnos</h2>
   ${profileCard}
@@ -809,7 +864,9 @@ function viewTeacher() {
   trials.sort((a, b) => `${b.date || ''}${b.start_time || ''}`.localeCompare(`${a.date || ''}${a.start_time || ''}`));
   const confirmed = trials.filter((t) => t.status === 'confirmed').length;
   const pending = trials.filter((t) => t.status === 'pending').length;
-  const studentsList = teacherStudents(teacher.id).map((s) => `<li class="list-group-item">${esc(s.full_name)} ${s.parent_name ? `<small class="text-muted">(${esc(s.parent_name)})</small>` : ''}</li>`).join('') || '<li class="list-group-item text-muted">Sin alumnos asignados</li>';
+  const studentsList = teacherStudents(teacher.id).map((s) => `<li class="list-group-item"><div class="d-flex justify-content-between"><strong>${esc(s.full_name)}</strong>${s.parent_name ? `<small class="text-muted">(${esc(s.parent_name)})</small>` : ''}</div>
+    ${progressHtml(s.id, true, teacher.specialty)}
+    <div class="mt-2"><strong>Diplomas y recitales</strong></div>${diplomasHtml(s.id, false)}</li>`).join('') || '<li class="list-group-item text-muted">Sin alumnos asignados</li>';
   const schedRows = scheds.map((s) => `<tr><td>${esc(s.day_of_week)}</td><td>${esc(s.start_time)} - ${esc(s.end_time)}</td><td>${esc(subjectName(s))}</td><td>${esc(s.room || '-')}</td></tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted">Sin horarios</td></tr>';
   const groups = groupTrialsByMonth(trials);
   const groupsHtml = groups.map(({ label, items }) => {
@@ -865,7 +922,9 @@ function viewStudent() {
   </div></div>
   ${historyHtml}
   <h4>Mis maestros</h4><ul class="list-group mb-4">${teachersList}</ul>
-  <h4>Mi horario</h4>
+  <h4>Mi progreso</h4>${progressHtml(student.id, false)}
+  <h4 class="mt-4">Mis diplomas y recitales</h4>${diplomasHtml(student.id, false)}
+  <h4 class="mt-4">Mi horario</h4>
   <div class="table-responsive"><table class="table table-striped"><thead><tr><th>Día</th><th>Hora</th><th>Maestro</th><th>Sala</th></tr></thead><tbody>${schedRows}</tbody></table></div>`;
 }
 
@@ -942,6 +1001,73 @@ async function doSeedSpecialties() {
 async function doDeleteSpecialty(id) {
   if (!confirm('¿Eliminar esta etiqueta? Los maestros que la tengan conservan su especialidad como texto, pero ya no se podrá elegir al crear maestros nuevos.')) return;
   try { await deleteRecord('specialties', id); flash('Etiqueta eliminada.', 'info'); } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+// Logros dentro de la etiqueta (director/admin). El avance se guarda por alumno+logro, sin maestro.
+async function doCreateLogro(e) {
+  e.preventDefault();
+  if (!isDirector()) { flash('Solo el director o el administrador crean logros.', 'danger'); return false; }
+  const f = new FormData(e.target);
+  const spec = String(f.get('specialty') || '').trim(), title = String(f.get('title') || '').trim();
+  if (!spec || !title) { flash('Escribe el logro.', 'danger'); return false; }
+  if (!allRecords('specialties').some((s) => s.name === spec)) { flash('Esa especialidad ya no existe como etiqueta.', 'danger'); return false; }
+  if (logrosOf(spec).some((l) => String(l.title || '').toLowerCase() === title.toLowerCase())) { flash('Ese logro ya existe en esa etiqueta.', 'danger'); return false; }
+  try { await appendRecord('logros', { specialty: spec, title, created_by: profile ? profile.username : '', created_at: nowIso() }); flash(`Logro "${title}" agregado a ${spec}.`, 'success'); e.target.reset(); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteLogro(id) {
+  if (!isDirector()) { flash('Solo el director o el administrador eliminan logros.', 'danger'); return; }
+  if (!confirm('¿Eliminar este logro? También se borran los palomeos que ya tenga en los alumnos.')) return;
+  try {
+    for (const a of allRecords('avances').filter((x) => String(x.logro_id) === String(id))) await deleteRecord('avances', a.id);
+    await deleteRecord('logros', id);
+    flash('Logro eliminado.', 'info');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+// Palomear o despalomear un logro de un alumno. El avance se guarda por alumno+logro, sin maestro: sobrevive si el alumno cambia de maestro o de instrumento.
+async function toggleAvance(studentId, logroId, checked) {
+  const logro = getById('logros', logroId);
+  if (!logro) { flash('Logro no encontrado.', 'danger'); render(); return; }
+  const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
+  const allowed = isDirector() || (myTeacher && myTeacher.specialty === logro.specialty && teacherStudents(myTeacher.id).some((s) => String(s.id) === String(studentId)));
+  if (!allowed) { flash('Solo el maestro de ese instrumento o el director pueden palomear este logro.', 'danger'); render(); return; }
+  try {
+    const cur = avanceOf(studentId, logroId);
+    if (checked && !cur) await appendRecord('avances', { id: `${studentId}__${logroId}`, student_id: Number(studentId), logro_id: Number(logroId), checked_by: profile ? profile.username : '', checked_at: nowIso() });
+    if (!checked && cur) await deleteRecord('avances', cur.id);
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  render();
+}
+// Diplomas y recitales: historial aparte de los logros, lo registra el director.
+async function doCreateDiploma(e) {
+  e.preventDefault();
+  if (!isDirector()) { flash('Solo el director o el administrador registran diplomas.', 'danger'); return false; }
+  const f = new FormData(e.target);
+  const title = String(f.get('title') || '').trim();
+  if (!title) { flash('Escribe el diploma.', 'danger'); return false; }
+  try { await appendRecord('diplomas', { student_id: Number(f.get('student_id')), specialty: f.get('specialty') || '', title, date: f.get('date') || new Date().toISOString().slice(0, 10), created_by: profile ? profile.username : '', created_at: nowIso() }); flash('Diploma registrado.', 'success'); e.target.reset(); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteDiploma(id) {
+  if (!isDirector()) return;
+  if (!confirm('¿Eliminar este diploma del historial?')) return;
+  try { await deleteRecord('diplomas', id); flash('Diploma eliminado.', 'info'); } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+async function doCreateRecital(e) {
+  e.preventDefault();
+  if (!isDirector()) { flash('Solo el director o el administrador registran recitales.', 'danger'); return false; }
+  const f = new FormData(e.target);
+  const name = String(f.get('name') || '').trim();
+  if (!name) { flash('Escribe el recital.', 'danger'); return false; }
+  try { await appendRecord('recitales', { student_id: Number(f.get('student_id')), name, date: f.get('date') || new Date().toISOString().slice(0, 10), created_by: profile ? profile.username : '', created_at: nowIso() }); flash('Recital registrado.', 'success'); e.target.reset(); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doDeleteRecital(id) {
+  if (!isDirector()) return;
+  if (!confirm('¿Eliminar este recital del historial?')) return;
+  try { await deleteRecord('recitales', id); flash('Recital eliminado.', 'info'); } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
 // Acciones de cursos en línea
 async function doCreateCourse(e) {
@@ -1261,7 +1387,7 @@ const VIEWS = {
 };
 window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
-  createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
+  createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createLogro: doCreateLogro, deleteLogro: doDeleteLogro, toggleAvance, createDiploma: doCreateDiploma, deleteDiploma: doDeleteDiploma, createRecital: doCreateRecital, deleteRecital: doDeleteRecital, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
   assignCourses: openStudentProfile, openStudentProfile, closeStudentProfile, cancelAssignCourses: closeStudentProfile, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse, openCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
