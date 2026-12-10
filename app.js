@@ -150,11 +150,14 @@ function authEmailFor(username) {
   const u = String(username || '').trim();
   return u.includes('@') ? u : `${u.toLowerCase()}@${PLACEHOLDER_DOMAIN}`;
 }
+let flashTimer = null; // los mensajes se cierran solos a los 5 segundos
 function flash(msg, cat = 'info') {
   const box = $('#alerts');
   if (!box) return;
   box.innerHTML = `<div class="alert alert-${cat} alert-dismissible fade show" role="alert">${esc(msg)}
     <button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+  if (flashTimer) clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { box.innerHTML = ''; flashTimer = null; }, 5000);
 }
 function go(hash) { location.hash = hash; }
 function fbErrorMessage(e) {
@@ -666,10 +669,11 @@ function courseDetail(course) {
   const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
   const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
   // El reproductor de Drive trae arriba a la derecha el botón de "abrir en Drive", que lleva al archivo original.
-  // No se puede quitar desde el enlace, así que se tapa esa esquina con una capa invisible: el botón ya no se puede picar.
+  // No se puede quitar desde el enlace, así que se tapa esa esquina con una capa oscura opaca como la barra del
+  // reproductor: el botón ni se ve ni se puede picar.
   const player = selected ? `<div class="card p-3 mb-4"><h5>${esc(selected.title)}</h5>
     <div style="position:relative"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
-    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5;" title="Vista previa protegida"></div></div></div>` : '';
+    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.92) 65%, rgba(0,0,0,0) 100%);" title="Vista previa protegida"></div></div></div>` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
     const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
