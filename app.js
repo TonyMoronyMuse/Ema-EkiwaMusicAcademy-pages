@@ -44,19 +44,20 @@ const MODALITY_BADGE_CLASS = { presencial: 'bg-primary', en_linea: 'bg-success',
 const modalityOf = (t) => ['presencial', 'en_linea', 'ambos'].includes(t && t.modality) ? t.modality : 'presencial';
 const modalityBadge = (t) => { const m = modalityOf(t); return `<span class="badge ${MODALITY_BADGE_CLASS[m]}">${MODALITY_LABELS[m]}</span>`; };
 // Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
-const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos', 'inscripciones', 'logros', 'avances', 'diplomas', 'recitales'];
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos', 'inscripciones', 'logros', 'avances', 'diplomas', 'recitales', 'vistos'];
 const SCHEMAS = {
   users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
   teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'modality', 'created_at'],
   specialties: ['id', 'name', 'created_by', 'created_at'],
   cursos: ['id', 'title', 'specialty', 'teacher_id', 'description', 'created_by', 'created_at'],
-  modulos: ['id', 'curso_id', 'title', 'created_at'],
-  capitulos: ['id', 'modulo_id', 'curso_id', 'title', 'drive_url', 'drive_file_id', 'created_at'],
+  modulos: ['id', 'curso_id', 'title', 'description', 'created_at'],
+  capitulos: ['id', 'modulo_id', 'curso_id', 'title', 'description', 'drive_url', 'drive_file_id', 'created_at'],
   inscripciones: ['id', 'student_id', 'curso_id', 'created_by', 'created_at'],
   logros: ['id', 'specialty', 'title', 'created_by', 'created_at'],
   avances: ['id', 'student_id', 'logro_id', 'checked_by', 'checked_at'],
   diplomas: ['id', 'student_id', 'specialty', 'title', 'date', 'created_by', 'created_at'],
   recitales: ['id', 'student_id', 'name', 'date', 'created_by', 'created_at'],
+  vistos: ['id', 'student_id', 'capitulo_id', 'checked_by', 'checked_at'],
   students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
   teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
   schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
@@ -594,14 +595,16 @@ function viewTeachers() {
 // ---------------- Vista: cursos en línea ----------------
 // Video por capítulo: enlace de Google Drive. El archivo debe estar compartido
 // con enlace ("Cualquier persona con el enlace puede ver") y con la descarga
-// desactivada en Drive (Compartir > engranaje > desmarcar descargar, imprimir
-// y copiar); así el reproductor incrustado (/preview) lo reproduce sin botón
-// de descarga. No es un DRM: una grabación de pantalla siempre es posible.
+// ACTIVADA en Drive: el reproductor propio EMA reproduce el video directo
+// (driveStreamUrl) sin mostrar el enlace y sin botón de descarga. Si el directo
+// falla, el reproductor cambia solo al incrustado de Drive (/preview) como
+// respaldo. No es un DRM: una grabación de pantalla siempre es posible.
 function driveFileIdFromUrl(url) {
   const m = String(url || '').match(/(?:\/d\/|id=)([a-zA-Z0-9_-]{10,})/);
   return m ? m[1] : '';
 }
 const drivePreviewUrl = (id) => `https://drive.google.com/file/d/${id}/preview`;
+const driveStreamUrl = (id) => `https://drive.google.com/uc?export=download&id=${id}`;
 const onlineTeachers = () => allRecords('teachers').filter((t) => ['en_linea', 'ambos'].includes(modalityOf(t)));
 // Quién puede editar el contenido de un curso: el director/admin o el maestro asignado a ese curso.
 function courseCanEdit(course) {
@@ -660,50 +663,115 @@ function viewCourses() {
   ${detail}`;
 }
 
+// --- Reproductor propio EMA (v17, Tony) ---
+// El video se reproduce directo desde Drive en un <video> con controles propios; el enlace nunca se
+// muestra en la página y el clic derecho sobre el video está desactivado. Si el directo no carga
+// (descarga desactivada en Drive o revisión de virus de Google), cambia solo al reproductor de Drive.
+function fmtTime(s) {
+  if (!isFinite(s) || s == null) return '0:00';
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+function customPlayerHtml(ch) {
+  return `<div class="card p-3 mb-4"><div id="emaPlayerWrap" style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25); background:#000;">
+    <video id="emaVideo" src="${driveStreamUrl(ch.drive_file_id)}" style="width:100%; display:block; background:#000;" preload="metadata" playsinline controlslist="nodownload" disablepictureinpicture oncontextmenu="return false" onclick="EMA.videoToggle()" ontimeupdate="EMA.videoTime(this)" onloadedmetadata="EMA.videoMeta(this)" onended="EMA.videoEnded(this)" onerror="EMA.videoError()"></video>
+    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px; pointer-events:none;">
+      <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
+      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+    </div>
+    <div style="position:absolute; bottom:0; left:0; right:0; z-index:5; background:linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 100%); display:flex; align-items:center; gap:8px; padding:26px 12px 8px;">
+      <button id="emaPlayBtn" type="button" onclick="EMA.videoToggle()" style="background:none; border:none; color:#fff; font-size:18px; line-height:1; padding:2px 4px;">▶</button>
+      <span id="emaTime" style="color:#fff; font-size:12px; white-space:nowrap;">0:00 / 0:00</span>
+      <input id="emaSeek" type="range" min="0" max="100" value="0" step="0.1" style="flex:1; accent-color:#fff;" oninput="EMA.videoSeek(this)">
+      <input id="emaVol" type="range" min="0" max="1" value="1" step="0.05" style="width:70px; accent-color:#fff;" oninput="EMA.videoVol(this)">
+      <button type="button" onclick="EMA.videoFull()" style="background:none; border:none; color:#fff; font-size:16px; line-height:1; padding:2px 4px;">⛶</button>
+    </div></div></div>`;
+}
+function drivePlayerHtml(ch) {
+  return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(ch.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
+      <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
+      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+    </div></div></div>`;
+}
+function videoEl() { return document.getElementById('emaVideo'); }
+function videoToggle() {
+  const v = videoEl(); if (!v) return;
+  if (v.paused) v.play(); else v.pause();
+  const b = document.getElementById('emaPlayBtn'); if (b) b.textContent = v.paused ? '▶' : '❚❚';
+}
+function videoTime(v) {
+  const s = document.getElementById('emaSeek'), t = document.getElementById('emaTime');
+  if (s && v.duration) s.value = (v.currentTime / v.duration) * 100;
+  if (t) t.textContent = `${fmtTime(v.currentTime)} / ${fmtTime(v.duration)}`;
+}
+function videoMeta(v) { videoTime(v); }
+function videoEnded() { const b = document.getElementById('emaPlayBtn'); if (b) b.textContent = '▶'; }
+function videoSeek(el) { const v = videoEl(); if (v && v.duration) v.currentTime = v.duration * (Number(el.value) / 100); }
+function videoVol(el) { const v = videoEl(); if (v) v.volume = Number(el.value); }
+function videoFull() { const w = document.getElementById('emaPlayerWrap'); if (w && w.requestFullscreen) w.requestFullscreen(); }
+function videoError() {
+  const ch = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
+  const box = document.getElementById('emaPlayer');
+  if (ch && box) box.innerHTML = drivePlayerHtml(ch);
+}
+// Capítulos vistos por el alumno (v17, Tony): el alumno marca en verde los capítulos que ya vio.
+const vistoOf = (studentId, capituloId) => allRecords('vistos').find((v) => String(v.student_id) === String(studentId) && String(v.capitulo_id) === String(capituloId)) || null;
+async function toggleVisto(capituloId) {
+  const myStudent = profile && profile.role === 'student' ? studentByUser(profile.id) : null;
+  if (!myStudent) { flash('Solo el alumno marca sus capítulos vistos.', 'danger'); return; }
+  const cur = vistoOf(myStudent.id, capituloId);
+  try {
+    if (cur) await deleteRecord('vistos', cur.id);
+    else await appendRecord('vistos', { id: `${myStudent.id}__${capituloId}`, student_id: Number(myStudent.id), capitulo_id: Number(capituloId), checked_by: profile ? profile.username : '', checked_at: nowIso() });
+    render();
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
+
 function courseDetail(course) {
   if (!course) { selectedCourseId = null; return ''; }
   const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
   const canEdit = isDirector() || (myTeacher && String(course.teacher_id) === String(myTeacher.id));
   const t = getById('teachers', course.teacher_id);
+  const myStudent = profile && profile.role === 'student' ? studentByUser(profile.id) : null;
   const modules = allRecords('modulos').filter((m) => String(m.curso_id) === String(course.id));
   const chaptersOf = (mid) => allRecords('capitulos').filter((x) => String(x.modulo_id) === String(mid));
   const selected = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
-  // Reproductor personalizado EMA: el video sigue siendo el de Drive (con la descarga desactivada Google solo
-  // deja reproducirlo dentro de su reproductor), pero se viste como reproductor propio: marco redondeado con
-  // sombra y una barra superior con el título del capítulo y EMA, que tapa todo el cromo de Drive — título y
-  // botón de "abrir en Drive" — para que ni se vean ni se puedan picar. Los controles de abajo (play, avance,
-  // pantalla completa) siguen siendo los del reproductor.
-  const player = selected ? `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
-    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
-      <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(selected.title)}</span>
-      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
-    </div></div></div>` : '';
+  // Reproductor propio EMA (v17): el video se reproduce directo desde Drive en un <video> con controles
+  // propios; el enlace nunca se muestra. Si el directo falla, cambia solo al reproductor de Drive.
+  const player = selected ? `<div id="emaPlayer">${customPlayerHtml(selected)}</div>${selected.description ? `<p class="text-muted">${esc(selected.description)}</p>` : ''}` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
-    const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
-      <span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectChapter(${x.id})">Ver</button>${canEdit ? `<button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editChapter(${x.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteChapter(${x.id})">Eliminar</button>` : ''}</span></li>`).join('') || '<li class="list-group-item text-muted">Sin capítulos todavía.</li>';
+    const chapRows = chaps.map((x) => {
+      const seen = myStudent ? vistoOf(myStudent.id, x.id) : null;
+      return `<li class="list-group-item d-flex justify-content-between align-items-center${seen ? ' list-group-item-success' : ''}"><span>${esc(x.title)}${x.description ? `<br><small class="text-muted">${esc(x.description)}</small>` : ''}${seen ? ` <span class="badge bg-success ms-1">Visto</span>` : ''}</span>
+      <span>${myStudent ? `<button class="btn btn-sm ${seen ? 'btn-success' : 'btn-outline-success'} me-1" onclick="EMA.toggleVisto(${x.id})">${seen ? '✓ Visto' : 'Marcar visto'}</button>` : ''}<button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectChapter(${x.id})">Ver</button>${canEdit ? `<button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editChapter(${x.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteChapter(${x.id})">Eliminar</button>` : ''}</span></li>`;
+    }).join('') || '<li class="list-group-item text-muted">Sin capítulos todavía.</li>';
     const chapForm = canEdit ? `<form class="row g-2 mt-2" onsubmit="return EMA.createChapter(event)">
       <input type="hidden" name="modulo_id" value="${m.id}"><input type="hidden" name="curso_id" value="${course.id}">
-      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del capítulo" required></div>
-      <div class="col-md-6"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" required></div>
+      <div class="col-md-3"><input name="title" class="form-control" placeholder="Título del capítulo" required></div>
+      <div class="col-md-4"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" required></div>
+      <div class="col-md-3"><input name="description" class="form-control" placeholder="Descripción (opcional)"></div>
       <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Agregar capítulo</button></div>
     </form>` : '';
     // Editar un capítulo ya creado (título y enlace de Drive del video).
     const editingChap = editingChapterId ? getById('capitulos', editingChapterId) : null;
     const chapEditForm = (canEdit && editingChap && String(editingChap.modulo_id) === String(m.id)) ? `<form class="row g-2 mt-2 border rounded p-2" onsubmit="return EMA.updateChapter(event)">
       <input type="hidden" name="id" value="${editingChap.id}">
-      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del capítulo" value="${esc(editingChap.title)}" required></div>
-      <div class="col-md-6"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" value="${esc(editingChap.drive_url || '')}" required></div>
+      <div class="col-md-3"><input name="title" class="form-control" placeholder="Título del capítulo" value="${esc(editingChap.title)}" required></div>
+      <div class="col-md-4"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" value="${esc(editingChap.drive_url || '')}" required></div>
+      <div class="col-md-3"><input name="description" class="form-control" placeholder="Descripción (opcional)" value="${esc(editingChap.description || '')}"></div>
       <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Guardar</button></div>
       <div class="col-md-1"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditChapter()">Cancelar</button></div>
     </form>` : '';
-    // Editar el título de un módulo ya creado.
+    // Editar el título y la descripción de un módulo ya creado.
     const modHead = (canEdit && editingModuleId === m.id)
       ? `<form class="row g-2 align-items-center" onsubmit="return EMA.updateModule(event)"><input type="hidden" name="id" value="${m.id}">
-          <div class="col-md-6"><input name="title" class="form-control" placeholder="Título del módulo" value="${esc(m.title)}" required></div>
+          <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del módulo" value="${esc(m.title)}" required></div>
+          <div class="col-md-4"><input name="description" class="form-control" placeholder="Descripción (opcional)" value="${esc(m.description || '')}"></div>
           <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Guardar</button></div>
           <div class="col-md-2"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditModule()">Cancelar</button></div></form>`
-      : `<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Módulo: ${esc(m.title)}</h5>${canEdit ? `<span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editModule(${m.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteModule(${m.id})">Eliminar módulo</button></span>` : ''}</div>`;
+      : `<div class="d-flex justify-content-between align-items-center"><div><h5 class="mb-0">Módulo: ${esc(m.title)}</h5>${m.description ? `<p class="text-muted small mb-0">${esc(m.description)}</p>` : ''}</div>${canEdit ? `<span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editModule(${m.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteModule(${m.id})">Eliminar módulo</button></span>` : ''}</div>`;
     return `<div class="card p-3 mb-3">${modHead}
       <ul class="list-group mt-2">${chapRows}</ul>${chapEditForm}${chapForm}</div>`;
   }).join('') || '<p class="text-muted">Sin módulos todavía.</p>';
@@ -711,6 +779,7 @@ function courseDetail(course) {
     <form class="row g-2" onsubmit="return EMA.createModule(event)">
       <input type="hidden" name="curso_id" value="${course.id}">
       <div class="col-md-6"><input name="title" class="form-control" placeholder="Título del módulo, ej. Ritmos básicos" required></div>
+      <div class="col-md-4"><input name="description" class="form-control" placeholder="Descripción (opcional)"></div>
       <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Crear módulo</button></div>
     </form></div>` : '';
   return `<div class="card p-3 mb-4 border-primary"><div class="d-flex justify-content-between align-items-start"><div><h4>${esc(course.title)}</h4>
@@ -718,7 +787,7 @@ function courseDetail(course) {
     <p class="mb-0">${esc(course.description || '')}</p></div>
     <button class="btn btn-outline-secondary btn-sm" onclick="EMA.selectCourse(null)">Cerrar</button></div></div>
   ${player}${moduleForm}${moduleCards}
-  ${canEdit ? `<p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y desactiva la descarga (Compartir → engranaje → desmarcar descargar, imprimir y copiar). Luego pega el enlace aquí como capítulo.</p>` : ''}`;
+  ${canEdit ? `<p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y deja ACTIVADA la descarga (el reproductor propio lo reproduce directo y no muestra el enlace). Luego pega el enlace aquí como capítulo.</p>` : ''}`;
 }
 
 function viewStudents() {
@@ -1187,7 +1256,7 @@ async function doUpdateModule(e) {
   const m = getById('modulos', id);
   if (!m || !courseCanEdit(getById('cursos', m.curso_id))) { flash('No puedes editar este módulo.', 'danger'); return false; }
   if (!title) { flash('Escribe el título del módulo.', 'danger'); return false; }
-  try { await updateRecord('modulos', id, { title }); editingModuleId = null; flash('Módulo actualizado.', 'success'); }
+  try { await updateRecord('modulos', id, { title, description: String(f.get('description') || '').trim() }); editingModuleId = null; flash('Módulo actualizado.', 'success'); }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
@@ -1208,7 +1277,7 @@ async function doUpdateChapter(e) {
   if (!x || !courseCanEdit(getById('cursos', x.curso_id))) { flash('No puedes editar este capítulo.', 'danger'); return false; }
   if (!title) { flash('Escribe el título del capítulo.', 'danger'); return false; }
   if (!fileId) { flash('Pega un enlace válido de Google Drive (drive.google.com/file/d/...).', 'danger'); return false; }
-  try { await updateRecord('capitulos', id, { title, drive_url: driveUrl, drive_file_id: fileId }); editingChapterId = null; flash('Capítulo actualizado.', 'success'); }
+  try { await updateRecord('capitulos', id, { title, description: String(f.get('description') || '').trim(), drive_url: driveUrl, drive_file_id: fileId }); editingChapterId = null; flash('Capítulo actualizado.', 'success'); }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
@@ -1218,14 +1287,17 @@ async function doCreateModule(e) {
   const title = String(f.get('title') || '').trim();
   const cursoId = Number(f.get('curso_id'));
   if (!title || !getById('cursos', cursoId)) { flash('Escribe el título del módulo.', 'danger'); return false; }
-  try { await appendRecord('modulos', { curso_id: cursoId, title, created_at: nowIso() }); flash('Módulo creado.', 'success'); }
+  try { await appendRecord('modulos', { curso_id: cursoId, title, description: String(f.get('description') || '').trim(), created_at: nowIso() }); flash('Módulo creado.', 'success'); }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
 async function doDeleteModule(id) {
   if (!confirm('¿Eliminar este módulo con todos sus capítulos?')) return;
   try {
-    for (const x of allRecords('capitulos').filter((c) => String(c.modulo_id) === String(id))) await deleteRecord('capitulos', x.id);
+    for (const x of allRecords('capitulos').filter((c) => String(c.modulo_id) === String(id))) {
+      for (const v of allRecords('vistos').filter((vv) => String(vv.capitulo_id) === String(x.id))) await deleteRecord('vistos', v.id);
+      await deleteRecord('capitulos', x.id);
+    }
     await deleteRecord('modulos', id);
     if (selectedChapterId && !getById('capitulos', selectedChapterId)) selectedChapterId = null;
     flash('Módulo eliminado.', 'info');
@@ -1240,14 +1312,17 @@ async function doCreateChapter(e) {
   if (!title) { flash('Escribe el título del capítulo.', 'danger'); return false; }
   if (!fileId) { flash('Pega un enlace válido de Google Drive (drive.google.com/file/d/...).', 'danger'); return false; }
   try {
-    await appendRecord('capitulos', { modulo_id: Number(f.get('modulo_id')), curso_id: Number(f.get('curso_id')), title, drive_url: driveUrl, drive_file_id: fileId, created_at: nowIso() });
-    flash('Capítulo agregado. El video se reproduce en el reproductor de Drive.', 'success');
+    await appendRecord('capitulos', { modulo_id: Number(f.get('modulo_id')), curso_id: Number(f.get('curso_id')), title, description: String(f.get('description') || '').trim(), drive_url: driveUrl, drive_file_id: fileId, created_at: nowIso() });
+    flash('Capítulo agregado. El video se reproduce en el reproductor de EMA.', 'success');
   } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
   return false;
 }
 async function doDeleteChapter(id) {
   if (!confirm('¿Eliminar este capítulo?')) return;
-  try { await deleteRecord('capitulos', id); if (selectedChapterId === id) selectedChapterId = null; flash('Capítulo eliminado.', 'info'); }
+  try {
+    for (const v of allRecords('vistos').filter((vv) => String(vv.capitulo_id) === String(id))) await deleteRecord('vistos', v.id);
+    await deleteRecord('capitulos', id); if (selectedChapterId === id) selectedChapterId = null; flash('Capítulo eliminado.', 'info');
+  }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
 // Perfil del alumno (vista Alumnos) y asignación de cursos. Sin cuenta no se asigna.
@@ -1501,6 +1576,7 @@ window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createLogro: doCreateLogro, deleteLogro: doDeleteLogro, toggleAvance, createDiploma: doCreateDiploma, deleteDiploma: doDeleteDiploma, createRecital: doCreateRecital, deleteRecital: doDeleteRecital, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
+  toggleVisto, videoToggle, videoTime, videoMeta, videoEnded, videoSeek, videoVol, videoFull, videoError,
   editCourse: startEditCourse, cancelEditCourse, updateCourse: doUpdateCourse, editModule: startEditModule, cancelEditModule, updateModule: doUpdateModule, editChapter: startEditChapter, cancelEditChapter, updateChapter: doUpdateChapter,
   assignCourses: openStudentProfile, openStudentProfile, closeStudentProfile, cancelAssignCourses: closeStudentProfile, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse, openCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
