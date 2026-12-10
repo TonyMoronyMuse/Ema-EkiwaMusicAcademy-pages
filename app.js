@@ -80,6 +80,9 @@ let dataLoaded = false;
 let editingTeacherId = null; // id del maestro en edición (vista Maestros)
 let selectedCourseId = null; // curso abierto en la vista Cursos
 let selectedChapterId = null; // capítulo en reproducción en la vista Cursos
+let editingCourseId = null; // curso en edición (vista Cursos, director)
+let editingModuleId = null; // módulo en edición (detalle del curso)
+let editingChapterId = null; // capítulo en edición (detalle del curso)
 let profileStudentId = null; // alumno con el perfil abierto (vista Alumnos)
 // Usuario de acceso a partir del nombre del alumno: sin espacios ni acentos, en minúsculas. Si ya existe, se agrega un número.
 function usernameFromName(name) {
@@ -597,6 +600,13 @@ function driveFileIdFromUrl(url) {
 }
 const drivePreviewUrl = (id) => `https://drive.google.com/file/d/${id}/preview`;
 const onlineTeachers = () => allRecords('teachers').filter((t) => ['en_linea', 'ambos'].includes(modalityOf(t)));
+// Quién puede editar el contenido de un curso: el director/admin o el maestro asignado a ese curso.
+function courseCanEdit(course) {
+  if (!course) return false;
+  if (isDirector()) return true;
+  const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
+  return !!(myTeacher && String(course.teacher_id) === String(myTeacher.id));
+}
 
 function viewCourses() {
   const courses = allRecords('cursos');
@@ -622,15 +632,27 @@ function viewCourses() {
     ${!teachers.length ? '<div class="alert alert-warning mt-2 mb-0">No hay maestros con modalidad En línea o Ambos. Cambia la modalidad de un maestro en Maestros para poder asignarlo.</div>' : ''}
     ${!specialties.length ? '<div class="alert alert-warning mt-2 mb-0">No hay etiquetas de especialidad todavía. Créalas en Maestros.</div>' : ''}
   </div>` : '';
+  // Editar un curso ya creado (título, especialidad por etiqueta, maestro en línea/ambos, descripción). Solo director/admin.
+  const editingCourse = editingCourseId ? getById('cursos', editingCourseId) : null;
+  const editCourseCard = editingCourse ? `<div class="card p-3 mb-4 border-primary"><h5>Editar curso: ${esc(editingCourse.title)}</h5>
+    <form class="row g-2" onsubmit="return EMA.updateCourse(event)">
+      <input type="hidden" name="id" value="${editingCourse.id}">
+      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del curso" value="${esc(editingCourse.title)}" required></div>
+      <div class="col-md-3"><select name="specialty" class="form-select" required>${specialties.map((s) => `<option value="${esc(s.name)}"${s.name === editingCourse.specialty ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="col-md-3"><select name="teacher_id" class="form-select" required>${teachers.map((t) => `<option value="${t.id}"${String(t.id) === String(editingCourse.teacher_id) ? ' selected' : ''}>${esc(t.full_name)} — ${MODALITY_LABELS[modalityOf(t)]}</option>`).join('')}</select></div>
+      <div class="col-12"><input name="description" class="form-control" placeholder="Descripción corta (opcional)" value="${esc(editingCourse.description || '')}"></div>
+      <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Guardar cambios</button></div>
+      <div class="col-md-2"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditCourse()">Cancelar</button></div>
+    </form></div>` : '';
   const list = visible.map((c) => {
     const t = getById('teachers', c.teacher_id);
     const nMod = allRecords('modulos').filter((m) => String(m.curso_id) === String(c.id)).length;
     const nChap = allRecords('capitulos').filter((x) => String(x.curso_id) === String(c.id)).length;
     return `<tr><td>${esc(c.title)}</td><td>${esc(c.specialty || '-')}</td><td>${esc(t ? t.full_name : '-')} ${t ? modalityBadge(t) : ''}</td><td>${nMod} módulos · ${nChap} capítulos</td>
-      <td><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectCourse(${c.id})">Ver</button>${canCreate ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteCourse(${c.id})">Eliminar</button>` : ''}</td></tr>`;
+      <td><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectCourse(${c.id})">Ver</button>${canCreate ? `<button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editCourse(${c.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteCourse(${c.id})">Eliminar</button>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin cursos todavía.</td></tr>';
   const detail = selectedCourseId ? courseDetail(getById('cursos', selectedCourseId)) : '';
-  return `<h2 class="mb-3">Cursos en línea</h2>${noCoursesHint}${createCard}
+  return `<h2 class="mb-3">Cursos en línea</h2>${noCoursesHint}${editCourseCard || createCard}
   <div class="table-responsive mb-4"><table class="table table-striped"><thead><tr><th>Curso</th><th>Especialidad</th><th>Maestro</th><th>Contenido</th><th></th></tr></thead><tbody>${list}</tbody></table></div>
   ${detail}`;
 }
@@ -649,15 +671,31 @@ function courseDetail(course) {
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
     const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
-      <span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectChapter(${x.id})">Ver</button>${canEdit ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteChapter(${x.id})">Eliminar</button>` : ''}</span></li>`).join('') || '<li class="list-group-item text-muted">Sin capítulos todavía.</li>';
+      <span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectChapter(${x.id})">Ver</button>${canEdit ? `<button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editChapter(${x.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteChapter(${x.id})">Eliminar</button>` : ''}</span></li>`).join('') || '<li class="list-group-item text-muted">Sin capítulos todavía.</li>';
     const chapForm = canEdit ? `<form class="row g-2 mt-2" onsubmit="return EMA.createChapter(event)">
       <input type="hidden" name="modulo_id" value="${m.id}"><input type="hidden" name="curso_id" value="${course.id}">
       <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del capítulo" required></div>
       <div class="col-md-6"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" required></div>
       <div class="col-md-2"><button class="btn btn-outline-primary w-100" type="submit">Agregar capítulo</button></div>
     </form>` : '';
-    return `<div class="card p-3 mb-3"><div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Módulo: ${esc(m.title)}</h5>${canEdit ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteModule(${m.id})">Eliminar módulo</button>` : ''}</div>
-      <ul class="list-group mt-2">${chapRows}</ul>${chapForm}</div>`;
+    // Editar un capítulo ya creado (título y enlace de Drive del video).
+    const editingChap = editingChapterId ? getById('capitulos', editingChapterId) : null;
+    const chapEditForm = (canEdit && editingChap && String(editingChap.modulo_id) === String(m.id)) ? `<form class="row g-2 mt-2 border rounded p-2" onsubmit="return EMA.updateChapter(event)">
+      <input type="hidden" name="id" value="${editingChap.id}">
+      <div class="col-md-4"><input name="title" class="form-control" placeholder="Título del capítulo" value="${esc(editingChap.title)}" required></div>
+      <div class="col-md-6"><input name="drive_url" class="form-control" placeholder="Enlace de Google Drive del video" value="${esc(editingChap.drive_url || '')}" required></div>
+      <div class="col-md-1"><button class="btn btn-primary w-100" type="submit">Guardar</button></div>
+      <div class="col-md-1"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditChapter()">Cancelar</button></div>
+    </form>` : '';
+    // Editar el título de un módulo ya creado.
+    const modHead = (canEdit && editingModuleId === m.id)
+      ? `<form class="row g-2 align-items-center" onsubmit="return EMA.updateModule(event)"><input type="hidden" name="id" value="${m.id}">
+          <div class="col-md-6"><input name="title" class="form-control" placeholder="Título del módulo" value="${esc(m.title)}" required></div>
+          <div class="col-md-2"><button class="btn btn-primary w-100" type="submit">Guardar</button></div>
+          <div class="col-md-2"><button class="btn btn-outline-secondary w-100" type="button" onclick="EMA.cancelEditModule()">Cancelar</button></div></form>`
+      : `<div class="d-flex justify-content-between align-items-center"><h5 class="mb-0">Módulo: ${esc(m.title)}</h5>${canEdit ? `<span><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.editModule(${m.id})">Editar</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteModule(${m.id})">Eliminar módulo</button></span>` : ''}</div>`;
+    return `<div class="card p-3 mb-3">${modHead}
+      <ul class="list-group mt-2">${chapRows}</ul>${chapEditForm}${chapForm}</div>`;
   }).join('') || '<p class="text-muted">Sin módulos todavía.</p>';
   const moduleForm = canEdit ? `<div class="card p-3 mb-4"><h5>Nuevo módulo</h5>
     <form class="row g-2" onsubmit="return EMA.createModule(event)">
@@ -1095,11 +1133,75 @@ async function doDeleteCourse(id) {
     for (const m of allRecords('modulos').filter((m) => String(m.curso_id) === String(id))) await deleteRecord('modulos', m.id);
     await deleteRecord('cursos', id);
     if (selectedCourseId === id) { selectedCourseId = null; selectedChapterId = null; }
+    if (editingCourseId === id) editingCourseId = null;
     flash('Curso eliminado.', 'info');
   } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
-function selectCourse(id) { selectedCourseId = id ? Number(id) : null; selectedChapterId = null; render(); }
+function selectCourse(id) { selectedCourseId = id ? Number(id) : null; selectedChapterId = null; editingModuleId = null; editingChapterId = null; render(); }
 function selectChapter(id) { selectedChapterId = id ? Number(id) : null; render(); }
+// Editar curso, módulo y capítulo ya creados (vista Cursos).
+function startEditCourse(id) { if (!isDirector()) { flash('Solo el director o el administrador editan cursos.', 'danger'); return; } editingCourseId = id; render(); }
+function cancelEditCourse() { editingCourseId = null; render(); }
+async function doUpdateCourse(e) {
+  e.preventDefault();
+  if (!isDirector()) { flash('Solo el director o el administrador editan cursos.', 'danger'); return false; }
+  const f = new FormData(e.target);
+  const id = Number(f.get('id'));
+  const title = String(f.get('title') || '').trim();
+  const specName = String(f.get('specialty') || '').trim();
+  const teacherId = Number(f.get('teacher_id'));
+  const teacher = getById('teachers', teacherId);
+  if (!getById('cursos', id)) { flash('Curso no encontrado.', 'danger'); return false; }
+  if (!title) { flash('Escribe el título del curso.', 'danger'); return false; }
+  if (!specName || !allRecords('specialties').some((s) => s.name === specName)) { flash('Elige una especialidad de las etiquetas creadas.', 'danger'); return false; }
+  if (!teacher) { flash('Elige un maestro.', 'danger'); return false; }
+  if (!['en_linea', 'ambos'].includes(modalityOf(teacher))) { flash('Ese maestro es solo presencial. Solo se puede asignar un maestro en línea o ambos.', 'danger'); return false; }
+  try {
+    await updateRecord('cursos', id, { title, specialty: specName, teacher_id: teacherId, description: String(f.get('description') || '').trim() });
+    editingCourseId = null;
+    flash('Curso actualizado.', 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+function startEditModule(id) {
+  const m = getById('modulos', id);
+  if (!m || !courseCanEdit(getById('cursos', m.curso_id))) { flash('No puedes editar este módulo.', 'danger'); return; }
+  editingModuleId = id; render();
+}
+function cancelEditModule() { editingModuleId = null; render(); }
+async function doUpdateModule(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const id = Number(f.get('id'));
+  const title = String(f.get('title') || '').trim();
+  const m = getById('modulos', id);
+  if (!m || !courseCanEdit(getById('cursos', m.curso_id))) { flash('No puedes editar este módulo.', 'danger'); return false; }
+  if (!title) { flash('Escribe el título del módulo.', 'danger'); return false; }
+  try { await updateRecord('modulos', id, { title }); editingModuleId = null; flash('Módulo actualizado.', 'success'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+function startEditChapter(id) {
+  const x = getById('capitulos', id);
+  if (!x || !courseCanEdit(getById('cursos', x.curso_id))) { flash('No puedes editar este capítulo.', 'danger'); return; }
+  editingChapterId = id; render();
+}
+function cancelEditChapter() { editingChapterId = null; render(); }
+async function doUpdateChapter(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const id = Number(f.get('id'));
+  const title = String(f.get('title') || '').trim();
+  const driveUrl = String(f.get('drive_url') || '').trim();
+  const fileId = driveFileIdFromUrl(driveUrl);
+  const x = getById('capitulos', id);
+  if (!x || !courseCanEdit(getById('cursos', x.curso_id))) { flash('No puedes editar este capítulo.', 'danger'); return false; }
+  if (!title) { flash('Escribe el título del capítulo.', 'danger'); return false; }
+  if (!fileId) { flash('Pega un enlace válido de Google Drive (drive.google.com/file/d/...).', 'danger'); return false; }
+  try { await updateRecord('capitulos', id, { title, drive_url: driveUrl, drive_file_id: fileId }); editingChapterId = null; flash('Capítulo actualizado.', 'success'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
 async function doCreateModule(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -1389,6 +1491,7 @@ window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createLogro: doCreateLogro, deleteLogro: doDeleteLogro, toggleAvance, createDiploma: doCreateDiploma, deleteDiploma: doDeleteDiploma, createRecital: doCreateRecital, deleteRecital: doDeleteRecital, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
+  editCourse: startEditCourse, cancelEditCourse, updateCourse: doUpdateCourse, editModule: startEditModule, cancelEditModule, updateModule: doUpdateModule, editChapter: startEditChapter, cancelEditChapter, updateChapter: doUpdateChapter,
   assignCourses: openStudentProfile, openStudentProfile, closeStudentProfile, cancelAssignCourses: closeStudentProfile, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse, openCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
