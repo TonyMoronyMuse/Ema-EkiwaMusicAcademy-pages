@@ -669,8 +669,7 @@ function courseDetail(course) {
   // No se puede quitar desde el enlace, así que se tapa esa esquina con una capa invisible: el botón ya no se puede picar.
   const player = selected ? `<div class="card p-3 mb-4"><h5>${esc(selected.title)}</h5>
     <div style="position:relative"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(selected.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
-    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5;" title="Vista previa protegida"></div></div>
-    <p class="text-muted small mt-2 mb-0">Video en Google Drive, solo vista previa: la descarga está desactivada por el dueño del archivo.</p></div>` : '';
+    <div style="position:absolute; top:0; right:0; width:150px; height:60px; z-index:5;" title="Vista previa protegida"></div></div></div>` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
     const chapRows = chaps.map((x) => `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(x.title)}
