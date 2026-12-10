@@ -687,12 +687,29 @@ function customPlayerHtml(ch) {
       <button type="button" onclick="EMA.videoFull()" style="background:none; border:none; color:#fff; font-size:16px; line-height:1; padding:2px 4px;">⛶</button>
     </div></div></div>`;
 }
+// Respaldo con el reproductor de Drive (v18): el contenedor NO lleva overflow:hidden con border-radius,
+// porque así Chrome pinta el iframe por encima de la barra y se pierden el título y EMA (pasó en v17;
+// en v15 el cuadro sí se veía porque el contenedor no tenía recorte). El radio y el recorte van en el
+// ratio del iframe, y la barra lleva z-index alto con sus esquinas superiores redondeadas.
 function drivePlayerHtml(ch) {
-  return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; overflow:hidden; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9"><iframe src="${drivePreviewUrl(ch.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
-    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
+  return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9" style="border-radius:12px; overflow:hidden;"><iframe src="${drivePreviewUrl(ch.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
+    <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:999; border-radius:12px 12px 0 0; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
       <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
       <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
     </div></div></div>`;
+}
+// Si el video directo no carga (descarga desactivada en Drive o revisión de virus de Google), ya NO se
+// cambia solo al reproductor de Drive: se queda el marco EMA con el motivo y un botón para verlo en Drive.
+function videoErrorCardHtml(ch) {
+  return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; background:#111; box-shadow:0 4px 18px rgba(0,0,0,.25); padding:56px 20px 32px; text-align:center;">
+    <div style="position:absolute; top:0; left:0; right:0; height:48px; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
+      <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
+      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+    </div>
+    <div style="color:#fff; font-weight:600; font-size:16px;">No se pudo cargar el video directo</div>
+    <p class="mb-3" style="color:rgba(255,255,255,.75); font-size:14px;">Activa la descarga en Drive para este archivo y vuelve a abrir el capítulo.</p>
+    <button class="btn btn-light btn-sm" type="button" onclick="EMA.videoDriveFallback()">Ver en el reproductor de Drive</button>
+  </div></div>`;
 }
 function videoEl() { return document.getElementById('emaVideo'); }
 function videoToggle() {
@@ -711,6 +728,11 @@ function videoSeek(el) { const v = videoEl(); if (v && v.duration) v.currentTime
 function videoVol(el) { const v = videoEl(); if (v) v.volume = Number(el.value); }
 function videoFull() { const w = document.getElementById('emaPlayerWrap'); if (w && w.requestFullscreen) w.requestFullscreen(); }
 function videoError() {
+  const ch = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
+  const box = document.getElementById('emaPlayer');
+  if (ch && box) box.innerHTML = videoErrorCardHtml(ch);
+}
+function videoDriveFallback() {
   const ch = selectedChapterId ? getById('capitulos', selectedChapterId) : null;
   const box = document.getElementById('emaPlayer');
   if (ch && box) box.innerHTML = drivePlayerHtml(ch);
@@ -1576,7 +1598,7 @@ window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createLogro: doCreateLogro, deleteLogro: doDeleteLogro, toggleAvance, createDiploma: doCreateDiploma, deleteDiploma: doDeleteDiploma, createRecital: doCreateRecital, deleteRecital: doDeleteRecital, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
-  toggleVisto, videoToggle, videoTime, videoMeta, videoEnded, videoSeek, videoVol, videoFull, videoError,
+  toggleVisto, videoToggle, videoTime, videoMeta, videoEnded, videoSeek, videoVol, videoFull, videoError, videoDriveFallback,
   editCourse: startEditCourse, cancelEditCourse, updateCourse: doUpdateCourse, editModule: startEditModule, cancelEditModule, updateModule: doUpdateModule, editChapter: startEditChapter, cancelEditChapter, updateChapter: doUpdateChapter,
   assignCourses: openStudentProfile, openStudentProfile, closeStudentProfile, cancelAssignCourses: closeStudentProfile, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse, openCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
