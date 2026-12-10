@@ -663,12 +663,13 @@ function viewCourses() {
   ${detail}`;
 }
 
-// --- Reproductor propio EMA (v17, Tony) ---
-// El video se reproduce directo desde Drive en un <video> con controles propios; el enlace nunca se
-// muestra en la página y el clic derecho sobre el video está desactivado. Si el directo no carga por
-// red (descarga desactivada en Drive o revisión de virus), se queda el marco EMA con el motivo y un
-// botón manual para verlo en Drive (v18). Si no carga por formato (p. ej. .mkv, que el navegador no
-// reproduce directo), pasa solo al reproductor de Drive, que sí lo reproduce (v19).
+// --- Reproductor de video (v20, Tony) ---
+// Desde v20 el reproductor es el de Drive con barra propia (título + logo de EMA): el reproductor
+// propio con <video> directo falló incluso con MP4, así que quedó sin uso (customPlayerHtml y las
+// funciones video* siguen en el archivo por si se retoman, pero ningún camino las llama).
+// El video se reproduce en el iframe de Drive; la barra tapa su título y su botón de abrir en Drive.
+// El logo es Logo.png, el mismo del encabezado de la página; va sobre fondo blanco porque sus letras
+// negras no se leerían sobre la barra oscura.
 function fmtTime(s) {
   if (!isFinite(s) || s == null) return '0:00';
   const m = Math.floor(s / 60), sec = Math.floor(s % 60);
@@ -679,7 +680,7 @@ function customPlayerHtml(ch) {
     <video id="emaVideo" src="${driveStreamUrl(ch.drive_file_id)}" style="width:100%; display:block; background:#000;" preload="metadata" playsinline controlslist="nodownload" disablepictureinpicture oncontextmenu="return false" onclick="EMA.videoToggle()" ontimeupdate="EMA.videoTime(this)" onloadedmetadata="EMA.videoMeta(this)" onended="EMA.videoEnded(this)" onerror="EMA.videoError(this)"></video>
     <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:5; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px; pointer-events:none;">
       <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
-      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+      <span style="margin-left:auto; background:#fff; border-radius:8px; padding:3px 8px; display:flex; align-items:center; flex:0 0 auto;"><img src="Logo.png" alt="EMA - Ekiwa Music Academy" style="height:30px; width:auto; display:block;"></span>
     </div>
     <div style="position:absolute; bottom:0; left:0; right:0; z-index:5; background:linear-gradient(to top, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0) 100%); display:flex; align-items:center; gap:8px; padding:26px 12px 8px;">
       <button id="emaPlayBtn" type="button" onclick="EMA.videoToggle()" style="background:none; border:none; color:#fff; font-size:18px; line-height:1; padding:2px 4px;">▶</button>
@@ -697,7 +698,7 @@ function drivePlayerHtml(ch) {
   return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; box-shadow:0 4px 18px rgba(0,0,0,.25);"><div class="ratio ratio-16x9" style="border-radius:12px; overflow:hidden;"><iframe src="${drivePreviewUrl(ch.drive_file_id)}" allow="autoplay; fullscreen" allowfullscreen></iframe></div>
     <div style="position:absolute; top:0; left:0; right:0; height:58px; z-index:999; border-radius:12px 12px 0 0; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
       <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
-      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+      <span style="margin-left:auto; background:#fff; border-radius:8px; padding:3px 8px; display:flex; align-items:center; flex:0 0 auto;"><img src="Logo.png" alt="EMA - Ekiwa Music Academy" style="height:30px; width:auto; display:block;"></span>
     </div></div></div>`;
 }
 // Si el video directo no carga por red (descarga desactivada en Drive o revisión de virus de Google),
@@ -707,7 +708,7 @@ function videoErrorCardHtml(ch) {
   return `<div class="card p-3 mb-4"><div style="position:relative; border-radius:12px; background:#111; box-shadow:0 4px 18px rgba(0,0,0,.25); padding:56px 20px 32px; text-align:center;">
     <div style="position:absolute; top:0; left:0; right:0; height:48px; background:linear-gradient(to bottom, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.5) 60%, rgba(0,0,0,0) 100%); display:flex; align-items:flex-start; padding:10px 14px;">
       <span style="color:#fff; font-weight:600; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(ch.title)}</span>
-      <span style="margin-left:auto; color:rgba(255,255,255,.85); font-weight:700; font-size:12px; letter-spacing:2px; padding:3px 0 0 12px;">EMA</span>
+      <span style="margin-left:auto; background:#fff; border-radius:8px; padding:3px 8px; display:flex; align-items:center; flex:0 0 auto;"><img src="Logo.png" alt="EMA - Ekiwa Music Academy" style="height:30px; width:auto; display:block;"></span>
     </div>
     <div style="color:#fff; font-weight:600; font-size:16px;">No se pudo cargar el video directo</div>
     <p class="mb-3" style="color:rgba(255,255,255,.75); font-size:14px;">Activa la descarga en Drive para este archivo y vuelve a abrir el capítulo.</p>
@@ -771,7 +772,7 @@ function courseDetail(course) {
   // Reproductor propio EMA (v17): el video se reproduce directo desde Drive en un <video> con controles
   // propios; el enlace nunca se muestra. Si el directo falla por red se avisa con el motivo y un botón
 // manual a Drive; si falla por formato (.mkv y similares) pasa solo al reproductor de Drive (v19).
-  const player = selected ? `<div id="emaPlayer">${customPlayerHtml(selected)}</div>${selected.description ? `<p class="text-muted">${esc(selected.description)}</p>` : ''}` : '';
+  const player = selected ? `<div id="emaPlayer">${drivePlayerHtml(selected)}</div>${selected.description ? `<p class="text-muted">${esc(selected.description)}</p>` : ''}` : '';
   const moduleCards = modules.map((m) => {
     const chaps = chaptersOf(m.id);
     const chapRows = chaps.map((x) => {
@@ -819,7 +820,7 @@ function courseDetail(course) {
     <p class="mb-0">${esc(course.description || '')}</p></div>
     <button class="btn btn-outline-secondary btn-sm" onclick="EMA.selectCourse(null)">Cerrar</button></div></div>
   ${player}${moduleForm}${moduleCards}
-  ${canEdit ? `<p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y deja ACTIVADA la descarga (el reproductor propio lo reproduce directo y no muestra el enlace). Luego pega el enlace aquí como capítulo.</p>` : ''}`;
+  ${canEdit ? `<p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y pega el enlace aquí como capítulo. Se reproduce en el reproductor de Drive con el logo de EMA.</p>` : ''}`;
 }
 
 function viewStudents() {
