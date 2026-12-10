@@ -44,7 +44,7 @@ const MODALITY_BADGE_CLASS = { presencial: 'bg-primary', en_linea: 'bg-success',
 const modalityOf = (t) => ['presencial', 'en_linea', 'ambos'].includes(t && t.modality) ? t.modality : 'presencial';
 const modalityBadge = (t) => { const m = modalityOf(t); return `<span class="badge ${MODALITY_BADGE_CLASS[m]}">${MODALITY_LABELS[m]}</span>`; };
 // Nodos RTDB (espejo de las 8 hojas de Google Sheets del original).
-const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos'];
+const COLLECTIONS = ['users', 'teachers', 'students', 'teacherStudent', 'schedules', 'passwordRequests', 'trialClasses', 'payments', 'specialties', 'cursos', 'modulos', 'capitulos', 'inscripciones'];
 const SCHEMAS = {
   users: ['id', 'username', 'password_hash', 'role', 'is_active', 'created_at', 'teacher_id', 'student_id'],
   teachers: ['id', 'user_id', 'full_name', 'phone', 'email', 'specialty', 'bio', 'modality', 'created_at'],
@@ -52,6 +52,7 @@ const SCHEMAS = {
   cursos: ['id', 'title', 'specialty', 'teacher_id', 'description', 'created_by', 'created_at'],
   modulos: ['id', 'curso_id', 'title', 'created_at'],
   capitulos: ['id', 'modulo_id', 'curso_id', 'title', 'drive_url', 'drive_file_id', 'created_at'],
+  inscripciones: ['id', 'student_id', 'curso_id', 'created_by', 'created_at'],
   students: ['id', 'user_id', 'full_name', 'phone', 'email', 'birthdate', 'parent_name', 'parent_phone', 'parent_email', 'notes', 'created_at'],
   teacherStudent: ['teacher_id', 'student_id', 'assigned_at'],
   schedules: ['id', 'teacher_id', 'student_id', 'group_name', 'day_of_week', 'start_time', 'end_time', 'room', 'notes', 'created_at'],
@@ -75,6 +76,7 @@ let dataLoaded = false;
 let editingTeacherId = null; // id del maestro en edición (vista Maestros)
 let selectedCourseId = null; // curso abierto en la vista Cursos
 let selectedChapterId = null; // capítulo en reproducción en la vista Cursos
+let assigningStudentId = null; // alumno al que se le asignan cursos (vista Alumnos)
 let payPeriod = new Date().toISOString().slice(0, 7); // YYYY-MM actual
 
 // ---------------- Utilidades ----------------
@@ -539,7 +541,10 @@ function viewCourses() {
   const courses = allRecords('cursos');
   const myTeacher = profile && profile.role === 'teacher' ? teacherByUser(profile.id) : null;
   const canCreate = isDirector();
-  const visible = isDirector() ? courses : (myTeacher ? courses.filter((c) => String(c.teacher_id) === String(myTeacher.id)) : courses);
+  // El alumno solo ve los cursos que tiene asignados (contratados); sin asignación no entra.
+  const myStudent = profile && profile.role === 'student' ? studentByUser(profile.id) : null;
+  const visible = isDirector() ? courses : (myTeacher ? courses.filter((c) => String(c.teacher_id) === String(myTeacher.id)) : (myStudent ? courses.filter((c) => allRecords('inscripciones').some((i) => String(i.student_id) === String(myStudent.id) && String(i.curso_id) === String(c.id))) : []));
+  const noCoursesHint = profile && profile.role === 'student' && !visible.length ? '<div class="alert alert-info">Aún no tienes cursos asignados. Cuando contrates un curso, el director te lo asigna en Alumnos y aparecerá aquí.</div>' : '';
   const specialties = allRecords('specialties').sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   const teachers = onlineTeachers();
   const specOpts = specialties.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
@@ -564,7 +569,7 @@ function viewCourses() {
       <td><button class="btn btn-sm btn-outline-primary me-1" onclick="EMA.selectCourse(${c.id})">Ver</button>${canCreate ? `<button class="btn btn-sm btn-danger" onclick="EMA.deleteCourse(${c.id})">Eliminar</button>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="text-center text-muted">Sin cursos todavía.</td></tr>';
   const detail = selectedCourseId ? courseDetail(getById('cursos', selectedCourseId)) : '';
-  return `<h2 class="mb-3">Cursos en línea</h2>${createCard}
+  return `<h2 class="mb-3">Cursos en línea</h2>${noCoursesHint}${createCard}
   <div class="table-responsive mb-4"><table class="table table-striped"><thead><tr><th>Curso</th><th>Especialidad</th><th>Maestro</th><th>Contenido</th><th></th></tr></thead><tbody>${list}</tbody></table></div>
   ${detail}`;
 }
@@ -625,14 +630,39 @@ function viewStudents() {
     const markBtn = pay.status === 'paid'
       ? `<button class="btn btn-sm btn-outline-primary" onclick="EMA.markPayment(${s.id}, 'pending')">Marcar pendiente</button>`
       : `<button class="btn btn-sm btn-success" onclick="EMA.markPayment(${s.id}, 'paid')">Marcar pagado</button>`;
+    const nCourses = allRecords('inscripciones').filter((i) => String(i.student_id) === String(s.id)).length;
     return `<tr><td>${esc(s.full_name)}</td><td>${esc(s.parent_name || '-')}</td><td>${esc(s.parent_phone || s.phone || '-')}</td><td>${teacherBadges}</td>
       <td>${statusBadge(pay.status)}</td>
-      <td class="d-flex flex-wrap gap-1">${markBtn}<button class="btn btn-sm btn-danger" onclick="EMA.deleteStudent(${s.id})">Eliminar</button></td></tr>`;
+      <td class="d-flex flex-wrap gap-1">${markBtn}<button class="btn btn-sm btn-outline-primary" onclick="EMA.assignCourses(${s.id})">Cursos (${nCourses})</button><button class="btn btn-sm btn-danger" onclick="EMA.deleteStudent(${s.id})">Eliminar</button></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="text-center text-muted">Sin alumnos</td></tr>';
   const tOpts = teachers.map((t) => `<option value="${t.id}">${esc(t.full_name)}</option>`).join('');
   const sOpts = students.map((s) => `<option value="${s.id}">${esc(s.full_name)}</option>`).join('');
   const dayOpts = DAYS.map((d) => `<option value="${d}">${d}</option>`).join('');
+  // Tarjeta para asignar cursos a un alumno que los contrata. Sin cuenta de acceso no se puede asignar: el alumno no entraría a verlos.
+  const assigning = assigningStudentId ? getById('students', assigningStudentId) : null;
+  const assignCard = assigning ? (() => {
+    const account = allRecords('users').find((u) => String(u.student_id) === String(assigning.id));
+    const assigned = allRecords('inscripciones').filter((i) => String(i.student_id) === String(assigning.id));
+    const assignedIds = new Set(assigned.map((i) => String(i.curso_id)));
+    const available = allRecords('cursos').filter((c) => !assignedIds.has(String(c.id)));
+    const assignedRows = assigned.map((i) => {
+      const c = getById('cursos', i.curso_id);
+      return `<li class="list-group-item d-flex justify-content-between align-items-center">${esc(c ? c.title : '(curso eliminado)')} <span class="text-muted small">${esc(c ? (c.specialty || '') : '')}</span><button class="btn btn-sm btn-danger" onclick="EMA.unassignCourse(${i.id})">Quitar</button></li>`;
+    }).join('') || '<li class="list-group-item text-muted">Sin cursos asignados todavía.</li>';
+    const assignForm = !account
+      ? '<div class="alert alert-warning mb-0">Este alumno no tiene cuenta todavía. Crea su acceso en "Crear acceso de alumno" (abajo) y luego podrás asignarle cursos; sin cuenta no puede entrar a verlos.</div>'
+      : (available.length ? `<form class="row g-2 mt-2" onsubmit="return EMA.assignCourse(event)">
+          <input type="hidden" name="student_id" value="${assigning.id}">
+          <div class="col-md-6"><select name="curso_id" class="form-select" required><option value="">Curso a asignar</option>${available.map((c) => `<option value="${c.id}">${esc(c.title)} — ${esc(c.specialty || '')}</option>`).join('')}</select></div>
+          <div class="col-md-2"><button class="btn btn-success w-100" type="submit">Asignar curso</button></div>
+        </form>` : '<p class="text-muted mt-2 mb-0">Ya tiene todos los cursos asignados, o no hay cursos creados.</p>');
+    return `<div class="card p-3 mb-4 border-primary"><div class="d-flex justify-content-between align-items-start"><div><h5>Cursos de ${esc(assigning.full_name)}</h5>
+      <p class="text-muted small mb-2">${account ? `Cuenta: ${esc(account.username)} — ya puede entrar a sus cursos.` : 'Sin cuenta de acceso.'}</p></div>
+      <button class="btn btn-outline-secondary btn-sm" onclick="EMA.cancelAssignCourses()">Cerrar</button></div>
+      <ul class="list-group">${assignedRows}</ul>${assignForm}</div>`;
+  })() : '';
   return `<h2 class="mb-3">Alumnos</h2>
+  ${assignCard}
   <div class="card p-3 mb-4"><h5>Nuevo alumno</h5>
     <form class="row g-2" onsubmit="return EMA.createStudent(event)">
       <div class="col-md-4"><input name="full_name" class="form-control" placeholder="Nombre completo" required></div>
@@ -965,6 +995,30 @@ async function doDeleteChapter(id) {
   try { await deleteRecord('capitulos', id); if (selectedChapterId === id) selectedChapterId = null; flash('Capítulo eliminado.', 'info'); }
   catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
 }
+// Asignar cursos a un alumno que los contrata (vista Alumnos). Sin cuenta no se asigna.
+function startAssignCourses(id) { assigningStudentId = id; render(); }
+function cancelAssignCourses() { assigningStudentId = null; render(); }
+async function doAssignCourse(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const studentId = Number(f.get('student_id'));
+  const cursoId = Number(f.get('curso_id'));
+  const student = getById('students', studentId);
+  const course = getById('cursos', cursoId);
+  if (!student || !course) { flash('Elige un curso.', 'danger'); return false; }
+  if (!allRecords('users').some((u) => String(u.student_id) === String(studentId))) { flash('Este alumno no tiene cuenta todavía. Crea su acceso primero.', 'danger'); return false; }
+  if (allRecords('inscripciones').some((i) => String(i.student_id) === String(studentId) && String(i.curso_id) === String(cursoId))) { flash('Ese curso ya está asignado a este alumno.', 'danger'); return false; }
+  try {
+    await appendRecord('inscripciones', { student_id: studentId, curso_id: cursoId, created_by: profile ? profile.username : '', created_at: nowIso() });
+    flash(`Curso "${course.title}" asignado a ${student.full_name}.`, 'success');
+  } catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+  return false;
+}
+async function doUnassignCourse(id) {
+  if (!confirm('¿Quitar este curso al alumno? Ya no podrá verlo.')) return;
+  try { await deleteRecord('inscripciones', id); flash('Curso quitado.', 'info'); }
+  catch (err) { flash(err.message || fbErrorMessage(err), 'danger'); }
+}
 async function doCreateAdminUser(e) {
   e.preventDefault();
   const f = new FormData(e.target);
@@ -1080,6 +1134,7 @@ async function doDeleteStudent(studentId) {
   try {
     const student = getById('students', studentId);
     if (student && student.user_id) await deleteRecord('users', student.user_id);
+    for (const i of allRecords('inscripciones').filter((x) => String(x.student_id) === String(studentId))) await deleteRecord('inscripciones', i.id);
     await deleteRecord('students', studentId);
     flash('Alumno eliminado.', 'info');
   } catch (err) { flash(fbErrorMessage(err), 'danger'); }
@@ -1177,6 +1232,7 @@ window.EMA = {
   login: doLogin, forgot: doForgot, setup: doSetup, changePassword: doChangePassword, logout: doLogout,
   createTeacher: doCreateTeacher, editTeacher: startEditTeacher, updateTeacher: doUpdateTeacher, cancelEditTeacher, createSpecialty: doCreateSpecialty, seedSpecialties: doSeedSpecialties, deleteSpecialty: doDeleteSpecialty, createAdminUser: doCreateAdminUser, createStudentAccess: doCreateStudentAccess,
   createCourse: doCreateCourse, deleteCourse: doDeleteCourse, selectCourse, selectChapter, createModule: doCreateModule, deleteModule: doDeleteModule, createChapter: doCreateChapter, deleteChapter: doDeleteChapter,
+  assignCourses: startAssignCourses, cancelAssignCourses, assignCourse: doAssignCourse, unassignCourse: doUnassignCourse,
   createStudent: doCreateStudent, assignStudent: doAssignStudent, createSchedule: doCreateSchedule,
   setPeriod: doSetPeriod, markPayment: doMarkPayment, deleteTeacher: doDeleteTeacher,
   deleteStudent: doDeleteStudent, deleteAdminUser: doDeleteAdminUser, deleteSchedule: doDeleteSchedule,
