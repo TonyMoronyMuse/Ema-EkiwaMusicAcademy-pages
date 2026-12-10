@@ -617,7 +617,7 @@ function courseDetail(course) {
     <p class="mb-0">${esc(course.description || '')}</p></div>
     <button class="btn btn-outline-secondary btn-sm" onclick="EMA.selectCourse(null)">Cerrar</button></div></div>
   ${player}${moduleForm}${moduleCards}
-  <p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y desactiva la descarga (Compartir → engranaje → desmarcar descargar, imprimir y copiar). Luego pega el enlace aquí como capítulo.</p>`;
+  ${canEdit ? `<p class="text-muted small">Para subir un video: súbelo a Google Drive, compártelo con enlace y desactiva la descarga (Compartir → engranaje → desmarcar descargar, imprimir y copiar). Luego pega el enlace aquí como capítulo.</p>` : ''}`;
 }
 
 function viewStudents() {
